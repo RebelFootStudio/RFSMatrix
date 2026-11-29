@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag (for example v1.0.0)
+        required: true
+        default: v1.0.0
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Materialize screenshot if it is still staged as base64
+        run: |
+          if [ -f screenshots/matrix-feet-left.png.b64 ]; then
+            base64 -d screenshots/matrix-feet-left.png.b64 > screenshots/matrix-feet-left.png
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add screenshots/matrix-feet-left.png
+            git rm -f screenshots/matrix-feet-left.png.b64
+            git commit -m "Add left-foot screenshot"
+            git push
+          fi
+
+      - name: Pack Windows x64 and ARM64 zip
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          zip -r RFSMatrix-win-x64-arm64.zip \
+            plugin themes install.ps1 install.sh README.md README_SK.md LICENSE screenshots \
+            -x "*.b64"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=$(cat <<'MD'
+          First public release of RFSMatrix, a Matrix-rain TUI plugin for OpenCode.
+
+          The attached `RFSMatrix-win-x64-arm64.zip` is the same pure-JavaScript package for **Windows x64 and Windows ARM64** (and also includes the Linux/macOS installer). There is no separate native build.
+
+          **Install on Windows:** unzip, run `.\install.ps1`, restart OpenCode, then `/matrix` or `Ctrl+X` then `K`.
+
+          Requires OpenCode v2.3+ (tested on 2.4.1). The overlay uses undocumented TUI layout names and may need an update if OpenCode changes its TUI.
+          MD
+          )
+          gh release create "$VERSION" RFSMatrix-win-x64-arm64.zip \
+            --title "RFSMatrix $VERSION" \
+            --notes "$NOTES"
