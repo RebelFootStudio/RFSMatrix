@@ -282,54 +282,117 @@ function mdLines(body, width, kind, prefix, out) {
 
 // ---- tapka (otlacok bosej nohy) z dazda: tvar lavej nohy, prava je zrkadlo ----
 // u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
-// tvar podla skutocneho odtlacku (lava noha, palec vpravo = vnutorna strana; prava je zrkadlo)
-// u = vodorovne v dlzkach nohy, v = 0 patka .. 1 spicka palca; celkova dlzka ~2.6x sirka brusky
-// palec: velky ovalny vankusik; prsty 2-5: male okruhle vankusiky, postupne mensie a nizsie po oblucku
-const TOES = [[0.12, 0.793, 0.065, 0.085], [0.0, 0.75, 0.045, 0.045], [-0.09, 0.728, 0.04, 0.04], [-0.158, 0.68, 0.035, 0.035], [-0.2, 0.636, 0.03, 0.03]] // prsty tesne nad bruskou (len tenka medzera)
-const BALL_TILT = (12 * Math.PI) / 180 // bruska je sikma: vyssie na strane palca
+// ---- tapka (otlacok bosej nohy) z dazda: tvar lavej nohy, prava je zrkadlo ----
+// u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
+const TOES = [[0.13, 0.865, 0.058, 0.08], [0.033, 0.9, 0.034, 0.055], [-0.04, 0.89, 0.03, 0.05], [-0.105, 0.86, 0.027, 0.045], [-0.163, 0.815, 0.024, 0.04]]
 function inFoot(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   for (const [cx, cy, rx, ry] of TOES) if (ell(cx, cy, rx, ry)) return true
-  // bruska: najsirsia cast, sikma elipsa
-  {
-    const du = u - 0.02, dv = v - 0.585
-    const x = du * Math.cos(BALL_TILT) + dv * Math.sin(BALL_TILT)
-    const y = -du * Math.sin(BALL_TILT) + dv * Math.cos(BALL_TILT)
-    if ((x / 0.195) ** 2 + (y / 0.1) ** 2 <= 1) return true
-  }
-  // hlboka klenba na vnutornej strane (strana palca) - vykroji aj kraj patky a brusky
-  if (v > 0.2 && v < 0.54) {
-    const t = (v - 0.2) / 0.34
-    const inner = 0.1 + 0.09 * t - 0.22 * Math.pow(Math.sin(Math.PI * t), 0.7)
+  // vyrazna klenba: vnutorna strana stredu nohy je hlboko vykrojena (aj z patky a brusky)
+  if (v > 0.16 && v < 0.62) {
+    const t = (v - 0.16) / 0.46
+    const inner = 0.13 + 0.04 * t - 0.2 * Math.pow(Math.sin(Math.PI * t), 0.75)
     if (u > inner) return false
   }
-  if (ell(-0.01, 0.13, 0.12, 0.13)) return true // patka: oval ~62 % sirky brusky
-  // vonkajsi okraj: suvisly uzky pas od brusky k patke
-  if (v >= 0.13 && v <= 0.6) {
-    const t = (v - 0.13) / 0.47
-    const outer = -0.13 - 0.045 * t
-    if (u >= outer && u <= 0.1 + 0.09 * t) return true
+  if (ell(0, 0.14, 0.125, 0.14)) return true // patka
+  if (ell(0.03, 0.6, 0.185, 0.135)) return true // bruska pod prstami
+  if (v >= 0.12 && v <= 0.62) { // vonkajsi pas stredu nohy
+    const t = (v - 0.12) / 0.5
+    if (u >= -0.12 - 0.05 * t && u <= 0.11 + 0.05 * t) return true
   }
   return false
 }
 const FOOT_GLYPHS = "0123456789Z:=+*<>¦"
-// sablony tvaru ťapky: funkcie (u, v) -> true ak je bod vnutri (lava noha); prava = zrkadlo
-const FOOT_TEMPLATES = [inFoot]
-// tvar ťapky v bunkach pre dany pocet riadkov (bunky su ~2x vyssie ako siroke -> stlpce = 2 x riadky)
-function footShape(side, rows, tpl) {
-  const fn = FOOT_TEMPLATES[tpl % FOOT_TEMPLATES.length]
-  const VTOP = 0.885 // vrch palca -> cela vyska riadkov je noha (bez prazdnych riadkov)
-  const cols = (rows * 2) / VTOP
-  const halfW = Math.ceil(0.26 * cols)
-  const mirror = side === "right" ? -1 : 1
-  const cells = []
-  let minC = Infinity, maxC = -Infinity
-  for (let r = 0; r < rows; r++) {
-    const v = ((rows - r - 0.5) / rows) * VTOP
-    for (let c = -halfW; c <= halfW; c++) if (fn((mirror * (c + 0.5)) / cols, v)) { cells.push([r, c]); if (c < minC) minC = c; if (c > maxC) maxC = c }
+// podrazka bez prstov = presne v1.0.0 inFoot, len bez prstov (prsty sa kreslia zvlast, vzdy 5 oddelenych)
+function inSole(u, v) {
+  const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
+  if (v > 0.16 && v < 0.62) {
+    const t = (v - 0.16) / 0.46
+    const inner = 0.13 + 0.04 * t - 0.2 * Math.pow(Math.sin(Math.PI * t), 0.75)
+    if (u > inner) return false
   }
-  // posun, aby najlavejsia bunka bola v stlpci 0
-  return { rows, width: maxC - minC + 1, cells: cells.map(([r, c]) => [r, c - minC]) }
+  if (ell(0, 0.14, 0.125, 0.14)) return true
+  if (ell(0.03, 0.6, 0.185, 0.135)) return true
+  if (v >= 0.12 && v <= 0.62) {
+    const t = (v - 0.12) / 0.5
+    if (u >= -0.12 - 0.05 * t && u <= 0.11 + 0.05 * t) return true
+  }
+  return false
+}
+// jedna sablona = povodny tvar z v1.0.0 (lava noha; prava je zrkadlo)
+const FOOT_TEMPLATES = [{ sole: inSole, toes: TOES }]
+// tvar ťapky v bunkach - podrazka presne ako v1.0.0, proporcionalne zvacsena (stlpce = 2 x riadky);
+// prsty v povodnej velkosti, ale vzdy 5 samostatnych: medzi sebou aj od brusky aspon 1 bunka (aj diagonalne)
+// a posunute k bruske tak, aby medzera bola len ~1 bunka
+function footShape(side, rows, tpl) {
+  const T = FOOT_TEMPLATES[tpl % FOOT_TEMPLATES.length]
+  const cols = rows * 2
+  const halfW = Math.ceil(0.23 * cols)
+  const mirror = side === "right" ? -1 : 1
+  const K = (r, c) => r * 4096 + (c + 2048)
+  const occ = new Set()
+  const cells = [], toeSizes = []
+  for (let r = 0; r < rows; r++) {
+    const v = (rows - r - 0.5) / rows
+    for (let c = -halfW; c <= halfW; c++) if (T.sole((mirror * (c + 0.5)) / cols, v)) { occ.add(K(r, c)); cells.push([r, c]) }
+  }
+  const sole = new Set(occ)
+  const near = (set, r, c) => { for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (set.has(K(r + dr, c + dc))) return true; return false }
+  const clash = (r, c) => near(occ, r, c)
+  const maxShift = Math.max(1, Math.round(rows * 0.1))
+  let ti = 0
+  for (const [cx, cy, rx, ry] of T.toes) {
+    let mine = []
+    for (let r = 0; r < rows; r++) {
+      const v = (rows - r - 0.5) / rows
+      for (let c = -halfW; c <= halfW; c++) { const u = (mirror * (c + 0.5)) / cols; if (((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1) mine.push([r, c]) }
+    }
+    const r0 = Math.round(rows - cy * rows - 0.5), c0 = Math.round(mirror * cx * cols - 0.5)
+    if (!mine.length) mine = [[r0, c0]] // prst pri malom rozliseni: aspon 1 bunka
+    // posun prst dole k bruske, kym od nej zostane 1 bunka medzera (povodna velkost prsta)
+    let k = 0, dx = 0
+    if (ti === 0) { // palec ostava presne tam, kde bol
+      while (k < maxShift && mine.every(([r, c]) => r + k + 1 < rows && !near(sole, r + k + 1, c))) k++
+    } else { // male prsty: az tesne nad brusku (~1 bunka); rohy, ktore by sa brusky dotkli, sa orezu
+      const keep = (kk) => mine.filter(([r, c]) => r + kk < rows && !near(sole, r + kk, c)).length
+      const need = Math.max(1, Math.ceil(mine.length * 0.7))
+      while (k < rows && keep(k + 1) >= need) k++
+    }
+    ti++
+    mine = mine.map(([r, c]) => [r + k, c + dx]).filter(([r, c]) => !clash(r, c)) // oddel od susednych prstov aj brusky
+    if (!mine.length) { // prst sa stratil -> zrekonstruuj ho ako samostatny vankusik co najblizsie k povodnemu miestu
+      search: for (let d = 0; d <= 8; d++) for (const dc of [0, -mirror, mirror, -2 * mirror, 2 * mirror]) {
+        for (const r of [r0 + k - d, r0 + k + d]) if (!clash(r, c0 + dc)) { mine = [[r, c0 + dc]]; break search }
+      }
+    }
+    for (const [r, c] of mine) { occ.add(K(r, c)); cells.push([r, c]) }
+    toeSizes.push(mine.length)
+  }
+  let minC = Infinity, maxC = -Infinity, minR = Infinity
+  for (const [r, c] of cells) { if (c < minC) minC = c; if (c > maxC) maxC = c; if (r < minR) minR = r }
+  // posun, aby najlavejsia bunka bola v stlpci 0 a horny riadok nebol prazdny
+  return { rows: rows - minR, width: maxC - minC + 1, cells: cells.map(([r, c]) => [r - minR, c - minC]), toeSizes }
+}
+// pocet samostatnych prstov (8-susedne komponenty okrem podrazky) - pre automaticku kontrolu
+function countToeBlobs(shape) {
+  const set = new Set(shape.cells.map(([r, c]) => r * 4096 + c))
+  const seen = new Set(), sizes = []
+  for (const k of set) {
+    if (seen.has(k)) continue
+    let n = 0
+    const st = [k]; seen.add(k)
+    while (st.length) {
+      const x = st.pop(); n++
+      const r = Math.floor(x / 4096), c = x % 4096
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const y = (r + dr) * 4096 + (c + dc)
+        if (set.has(y) && !seen.has(y)) { seen.add(y); st.push(y) }
+      }
+    }
+    sizes.push(n)
+  }
+  sizes.sort((a, b) => b - a)
+  return { blobs: sizes.length - 1, sizes: sizes.slice(1) } // najvacsi komponent = podrazka
 }
 // ťapky (jedna alebo par vedla seba) velke: ~80-90 % vysky chatu, nikdy menej ako 1/3,
 // vzdy cele vnutri okna chatu, na nahodnej vodorovnej pozicii
@@ -347,6 +410,7 @@ function buildFeet(sides, w, h, covered, scale, tpl) {
     else return null
   }
   const blockW = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
+  rows = Math.max(...shapes.map((sh) => sh.rows)) // skutocna vyska tvaru (bez prazdnych riadkov)
   const cands = []
   let best = 0
   for (let top = 0; top <= h - rows - 1; top++) {

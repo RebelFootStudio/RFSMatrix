@@ -1,5 +1,7 @@
 # RFSMatrix
 
+Matrix style extension for OpenCode
+
 A Matrix-rain TUI plugin for [OpenCode](https://opencode.ai). When it is on, the agent chat fills with animated green rain, while thinking, answers, and tools stay readable on top of it.
 
 The same files run on Windows x64, Windows ARM64, Linux, and macOS — the plugin is pure JavaScript, with no native build.
@@ -12,8 +14,8 @@ The same files run on Windows x64, Windows ARM64, Linux, and macOS — the plugi
 - Tools in teal-green; errors in red
 - Code blocks, `write` contents, and `edit`/patch diffs use **standard OpenCode syntax colors on black**
 - Long messages keep OpenCode formatting: headings, lists, paragraphs, and indented wrapping
-- The right-hand panel, the terminal, and the prompt use the green theme **without rain**
-- Once a minute the rain draws a large bare left or right foot imprint (they alternate; about 80–90% of the chat height) at a random spot inside the chat area — never clipped by the window edge, the side panel, or the terminal, and drawn only into the rain cells, never over text or code blocks — holds it for 3–7 seconds, then dissolves back into the rain
+- The right-hand panel, the terminal, the prompt, and the status bar use the dark-green `#020a03` background **without rain**; only the chat area is black with rain
+- Once a minute the rain draws a large bare left or right foot imprint (they alternate; the original v1.0.0 sole shape with five separate toes, scaled to most of the chat height and never below one third) at a random spot inside the chat area — never clipped by the window edge, the side panel, or the terminal, and drawn only into the rain cells, never over text or code blocks — holds it for 3–7 seconds, then dissolves back into the rain
 - Smooth scrolling through long conversations with the mouse wheel and `PageUp` / `PageDown` while the rain is on (the rain pauses briefly while you scroll)
 - Toggle with `/matrix`, `/neo`, or `Ctrl+X` then `K`
 
@@ -76,3 +78,11 @@ State files (created at runtime, not part of this repo):
 ## License
 
 [MIT](LICENSE)
+
+## Tests
+
+```sh
+node test/toecheck.mjs     # every foot (left and right) has exactly 5 separate toes
+node test/themecheck.mjs   # prompt, terminal, sidebar and status bar stay dark green (#020a03)
+python3 test/greencheck.py screenshot.png   # same check on a real screenshot (needs Pillow)
+```
