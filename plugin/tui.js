@@ -280,12 +280,12 @@ function mdLines(body, width, kind, prefix, out) {
   while (out.length && out[out.length - 1].blank) out.pop()
 }
 
-// ---- tapka (otlacok bosej nohy) z dazda: tvar lavej nohy, prava je zrkadlo ----
+// ---- otlacok z dazda: tvar lavej strany, prava je zrkadlo ----
 // u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
-// ---- tapka (otlacok bosej nohy) z dazda: tvar lavej nohy, prava je zrkadlo ----
+// ---- otlacok z dazda: tvar lavej strany, prava je zrkadlo ----
 // u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
 const TOES = [[0.13, 0.865, 0.058, 0.08], [0.033, 0.9, 0.034, 0.055], [-0.04, 0.89, 0.03, 0.05], [-0.105, 0.86, 0.027, 0.045], [-0.163, 0.815, 0.024, 0.04]]
-function inFoot(u, v) {
+function inShapeV1(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   for (const [cx, cy, rx, ry] of TOES) if (ell(cx, cy, rx, ry)) return true
   // vyrazna klenba: vnutorna strana stredu nohy je hlboko vykrojena (aj z patky a brusky)
@@ -302,8 +302,8 @@ function inFoot(u, v) {
   }
   return false
 }
-const FOOT_GLYPHS = "0123456789Z:=+*<>¦"
-// podrazka bez prstov = presne v1.0.0 inFoot, len bez prstov (prsty sa kreslia zvlast, vzdy 5 oddelenych)
+const PRINT_GLYPHS = "0123456789Z:=+*<>¦"
+// podrazka bez prstov = presne v1.0.0 inShapeV1, len bez prstov (prsty sa kreslia zvlast, vzdy 5 oddelenych)
 function inSole(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   if (v > 0.16 && v < 0.62) {
@@ -320,12 +320,72 @@ function inSole(u, v) {
   return false
 }
 // jedna sablona = povodny tvar z v1.0.0 (lava noha; prava je zrkadlo)
-const FOOT_TEMPLATES = [{ sole: inSole, toes: TOES }]
-// tvar ťapky v bunkach - podrazka presne ako v1.0.0, proporcionalne zvacsena (stlpce = 2 x riadky);
+// ---- hladky obrys podrazky ako uzavrety centripetalny Catmull-Rom spline ----
+// body (u, v) pre lavu nohu: u>0 = vnutorna strana (palec), v 0 patka .. 1 spicka prstov
+// obrys sa navzorkuje na ~480 bodov a bunka patri do podrazky, ak >= 50 % jej plochy je vnutri
+// (supersampling 4x4) -> ziadne zuby ani ostre rohy pri lubovolnej vyske
+function catmullRomClosed(P, per = 40) {
+  const n = P.length, out = []
+  const d = (a, b) => Math.max(1e-6, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1])))
+  for (let i = 0; i < n; i++) {
+    const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n]
+    const t1 = d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3)
+    for (let k = 0; k < per; k++) {
+      const t = t1 + ((t2 - t1) * k) / per
+      const L = (a, b, ta, tb) => [0, 1].map((j) => ((tb - t) * a[j] + (t - ta) * b[j]) / (tb - ta))
+      const A1 = L(p0, p1, 0, t1), A2 = L(p1, p2, t1, t2), A3 = L(p2, p3, t2, t3)
+      const B1 = L(A1, A2, 0, t2), B2 = L(A2, A3, t1, t3)
+      out.push(L(B1, B2, t1, t2))
+    }
+  }
+  return out
+}
+function polyContains(poly, x, y) {
+  let ins = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j]
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) ins = !ins
+  }
+  return ins
+}
+function splineSole(ctrl) {
+  const poly = catmullRomClosed(ctrl)
+  // rychle: pre kazdy riadok vzoriek (v) sa raz spocitaju priesecniky obrysu (scanline), potom je test O(pocet priesecnikov)
+  const scan = new Map()
+  const xs = (v) => {
+    let r = scan.get(v)
+    if (!r) {
+      r = []
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j]
+        if ((yi > v) !== (yj > v)) r.push(((xj - xi) * (v - yi)) / (yj - yi) + xi)
+      }
+      r.sort((a, b) => a - b)
+      if (scan.size > 4000) scan.clear()
+      scan.set(v, r)
+    }
+    return r
+  }
+  const f = (u, v) => { let n = 0; for (const x of xs(v)) { if (x > u) n++ } return (n & 1) === 1 }
+  f.poly = poly
+  f.cover = true
+  return f
+}
+// spolocne: patka (uzsia, okruhla), vonkajsia hrana, bruska (siroka pod palcom) a jej horna hrana
+// ako v1.0.0 (prsty sedia rovnako). Lisi sa len vnutorna klenba.
+const HEEL_OUT = [[-0.085, 0.03], [-0.118, 0.1], [-0.125, 0.19], [-0.128, 0.3], [-0.138, 0.42], [-0.155, 0.53], [-0.162, 0.62], [-0.148, 0.68]]
+const BALL_TOP = [[-0.11, 0.715], [-0.04, 0.735], [0.04, 0.742], [0.12, 0.725], [0.18, 0.69], [0.21, 0.635]]
+const HEEL_IN = [[0.116, 0.105], [0.09, 0.038], [0.0, 0.004]]
+// klenba: asymetricka, najhlbsie miesto blizsie k patke, mierny nabeh od brusky (variant B)
+const ARCH_B = [[0.188, 0.585], [0.11, 0.525], [0.025, 0.46], [-0.022, 0.39], [-0.028, 0.33], [0.012, 0.255], [0.088, 0.183]]
+const SOLE_B = splineSole([...HEEL_OUT, ...BALL_TOP, ...ARCH_B, ...HEEL_IN])
+// jedna sablona: hladky spline obrys (variant B), lava noha; prava je zrkadlo
+const PRINT_TEMPLATES = [{ sole: SOLE_B, toes: TOES }]
+// tvar otlacku v bunkach - podrazka presne ako v1.0.0, proporcionalne zvacsena (stlpce = 2 x riadky);
 // prsty v povodnej velkosti, ale vzdy 5 samostatnych: medzi sebou aj od brusky aspon 1 bunka (aj diagonalne)
 // a posunute k bruske tak, aby medzera bola len ~1 bunka
-function footShape(side, rows, tpl) {
-  const T = FOOT_TEMPLATES[tpl % FOOT_TEMPLATES.length]
+function printShape(side, rows, tpl) {
+  const T = PRINT_TEMPLATES[tpl % PRINT_TEMPLATES.length]
   const cols = rows * 2
   const halfW = Math.ceil(0.23 * cols)
   const mirror = side === "right" ? -1 : 1
@@ -334,7 +394,15 @@ function footShape(side, rows, tpl) {
   const cells = [], toeSizes = []
   for (let r = 0; r < rows; r++) {
     const v = (rows - r - 0.5) / rows
-    for (let c = -halfW; c <= halfW; c++) if (T.sole((mirror * (c + 0.5)) / cols, v)) { occ.add(K(r, c)); cells.push([r, c]) }
+    for (let c = -halfW; c <= halfW; c++) {
+      let hit
+      if (T.sole.cover) { // podiel plochy bunky vnutri obrysu (4x4 vzorky) -> hladky okraj bez zubov
+        let n = 0
+        for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (T.sole((mirror * (c + (i + 0.5) / 4)) / cols, (rows - r - (j + 0.5) / 4) / rows)) n++
+        hit = n >= 8
+      } else hit = T.sole((mirror * (c + 0.5)) / cols, v)
+      if (hit) { occ.add(K(r, c)); cells.push([r, c]) }
+    }
   }
   const sole = new Set(occ)
   const near = (set, r, c) => { for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (set.has(K(r + dr, c + dc))) return true; return false }
@@ -394,15 +462,15 @@ function countToeBlobs(shape) {
   sizes.sort((a, b) => b - a)
   return { blobs: sizes.length - 1, sizes: sizes.slice(1) } // najvacsi komponent = podrazka
 }
-// ťapky (jedna alebo par vedla seba) velke: ~80-90 % vysky chatu, nikdy menej ako 1/3,
+// otlacky (jeden alebo par vedla seba) velke: ~80-90 % vysky chatu, nikdy menej ako 1/3,
 // vzdy cele vnutri okna chatu, na nahodnej vodorovnej pozicii
-function buildFeet(sides, w, h, covered, scale, tpl) {
+function buildPrints(sides, w, h, covered, scale, tpl) {
   const GAP = 3
   const minRows = Math.max(6, Math.ceil(h / 3))
   let rows = Math.min(h - 1, Math.round(h * scale))
   let shapes
   for (;;) {
-    shapes = sides.map((sd) => footShape(sd, rows, tpl))
+    shapes = sides.map((sd) => printShape(sd, rows, tpl))
     const total = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
     if (total <= w - 2) break
     if (rows > minRows) rows = Math.max(minRows, Math.floor(rows * 0.92))
@@ -414,7 +482,8 @@ function buildFeet(sides, w, h, covered, scale, tpl) {
   const cands = []
   let best = 0
   for (let top = 0; top <= h - rows - 1; top++) {
-    for (let left = 1; left <= w - blockW - 1; left++) {
+    const M = w - blockW >= 12 ? 5 : 1 // okraj 5 buniek pre 足 prud vedla otlacku (ak je miesto)
+    for (let left = M; left <= w - blockW - M; left++) {
       let free = 0, n = 0, x = left
       for (const sh of shapes) { for (const [r, c] of sh.cells) { n++; if (!covered(top + r, x + c)) free++ } x += sh.width + GAP }
       const score = free / Math.max(1, n)
@@ -428,11 +497,15 @@ function buildFeet(sides, w, h, covered, scale, tpl) {
   const pick = good[rnd(good.length)]
   const out = []
   let x = pick.left
+  const colJ = new Map()
   for (const sh of shapes) {
     const cells = new Map()
     for (const [r0, c0] of sh.cells) {
       const r = pick.top + r0, c = x + c0
-      cells.set(r * 4096 + c, { r, c, n: Math.random(), y: r0 / rows, edge: false, g: FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] })
+      // th = kedy sa bunka objavi (0..1 z 2 s): zhora nadol (prsty -> patka) ako padajuci dazd, mierne nahodne po stlpcoch
+      if (!colJ.has(c)) colJ.set(c, Math.random() * 0.12)
+      const th = Math.min(0.97, 0.82 * (r0 / rows) + colJ.get(c) + 0.06 * Math.random())
+      cells.set(r * 4096 + c, { r, c, n: Math.random(), y: r0 / rows, th, lit: -1, edge: false, g: PRINT_GLYPHS[rnd(PRINT_GLYPHS.length)] })
     }
     for (const cell of cells.values()) {
       const { r, c } = cell
@@ -444,6 +517,22 @@ function buildFeet(sides, w, h, covered, scale, tpl) {
   return out
 }
 
+// 足 prud vedla otlacku: 2 bunky siroky, 2 bunky medzera od okraja, na vonkajsej strane (lavy vlavo, pravy vpravo)
+const STREAM_KANJI = "足"
+function printStreams(list, w, h) {
+  const out = []
+  list.forEach((cells, i) => {
+    let minC = Infinity, maxC = -Infinity
+    for (const cell of cells.values()) { if (cell.c < minC) minC = cell.c; if (cell.c > maxC) maxC = cell.c }
+    const leftX = minC - 4, rightX = maxC + 3 // medzera 2 bunky
+    const preferRight = list.length > 1 && i === list.length - 1
+    const single = list.length === 1
+    let x = preferRight ? (rightX + 1 <= w - 1 ? rightX : -1) : (leftX >= 0 ? leftX : single && rightX + 1 <= w - 1 ? rightX : -1) // pri pare nikdy medzi ne
+    if (x < 0) { out.push(null); return }
+    out.push({ x, n: Array.from({ length: h }, () => Math.random()) })
+  })
+  return out
+}
 // ---- Matrix renderable: kresli priamo do bufferu (lacne, bez Solid uzlov) ----
 class MatrixRain extends Renderable {
   constructor(ctx, options, feed) {
@@ -494,29 +583,30 @@ class MatrixRain extends Renderable {
     }
   }
   // sides = ["left"] / ["right"] / ["left","right"] (par vedla seba), tpl = cislo sablony
-  mxFeet(sides, totalMs, tpl) {
-    // celkovo 3-7 s (nahodne): ~1 s objavenie, drzanie, ~1.2 s rozpad spat do dazda
+  mxPrints(sides, totalMs, tpl) {
+    // 2 s vykreslenie dazdom (zhora nadol, prsty -> patka), potom 3-7 s viditelna (vratane ~1.2 s rozpadu spat do dazda)
     const total = totalMs ?? 3000 + Math.random() * 4000
     const group = { sides, scale: 0.8 + Math.random() * 0.1, tpl: tpl ?? 0, w: 0, h: 0, cells: null }
-    // nova ťapka nahradi predoslu (aby sa velke ťapky neprekryvali)
-    this._mxFeetList = [{ group, start: Date.now(), hold: Math.max(600, total - 2200) }]
+    // novy otlacok nahradi predosly (aby sa velke otlacky neprekryvali)
+    this._mxPrintList = [{ group, start: Date.now(), hold: Math.max(600, total - 1200) }]
   }
-  _mxFootStates(covered) {
+  _mxPrintStates(covered) {
     const out = []
-    const reveal = 1.0, dissolve = 1.2
-    for (const f of this._mxFeetList ?? []) {
+    const reveal = 2.0, dissolve = 1.2
+    for (const f of this._mxPrintList ?? []) {
       const t = (Date.now() - f.start) / 1000
       const hold = f.hold / 1000
       if (t > reveal + hold + dissolve) { f.done = true; continue }
       const g = f.group
       if (!g.cells || g.w !== this._mxW || g.h !== this._mxH) {
         g.w = this._mxW; g.h = this._mxH
-        g.cells = buildFeet(g.sides, g.w, g.h, covered, g.scale, g.tpl)
+        g.cells = buildPrints(g.sides, g.w, g.h, covered, g.scale, g.tpl)
       }
       if (!g.cells) { f.done = true; continue }
-      for (const cells of g.cells) out.push({ f: { cells }, t, reveal, hold, dissolve })
+      if (!g.streams) g.streams = printStreams(g.cells, g.w, g.h)
+      g.cells.forEach((cells, i) => out.push({ f: { cells, stream: g.streams[i] }, t, reveal, hold, dissolve }))
     }
-    this._mxFeetList = (this._mxFeetList ?? []).filter((f) => !f.done)
+    this._mxPrintList = (this._mxPrintList ?? []).filter((f) => !f.done)
     return out
   }
   renderSelf(buffer) {
@@ -536,9 +626,9 @@ class MatrixRain extends Renderable {
       if (t.kind === "code" || t.kind === "add" || t.kind === "del" || t.kind === "ctx") return true
       return x <= t.text.length + 1
     }
-    const feet = this._mxFootStates(covered)
+    const prints = this._mxPrintStates(covered)
     let dim = 0
-    for (const { t, reveal, hold, dissolve } of feet) dim = Math.max(dim, t < reveal ? t / reveal : t < reveal + hold ? 1 : 1 - (t - reveal - hold) / dissolve)
+    for (const { t, reveal, hold, dissolve } of prints) dim = Math.max(dim, t < reveal ? t / reveal : t < reveal + hold ? 1 : 1 - (t - reveal - hold) / dissolve)
     const DIM = new Map([[C.head, C.l2], [C.l3, C.l1], [C.l2, C.l1], [C.l1, C.l0], [C.l0, C.l0]])
     for (let x = 0; x < w; x++) {
       const d = this._mxDrops[x]
@@ -548,11 +638,11 @@ class MatrixRain extends Renderable {
         if (covered(r, x)) continue
         const dist = head - r
         let fg = dist === 0 ? C.head : dist <= 2 ? C.l3 : dist <= d.len * 0.45 ? C.l2 : dist <= d.len * 0.8 ? C.l1 : C.l0
-        if (dim > 0.5) fg = DIM.get(fg) // pocas tapky dazd stmavne, aby vynikla
+        if (dim > 0.5) fg = DIM.get(fg) // pocas otlacku dazd stmavne, aby vynikla
         buffer.setCell(x0 + x, y0 + r, col[r], fg, C.bg)
       }
     }
-    // tapka: dazd ju "vykresli" zhora nadol, chvilu drzi a potom sa rozsype spat do dazda
+    // otlacok: dazd ho "vykresli" zhora nadol, chvilu drzi a potom sa rozsype spat do dazda
     for (const [r, item] of textAt) {
       if (item.kind === "code") {
         // kod v standardnych farbach OpenCode
@@ -588,16 +678,34 @@ class MatrixRain extends Renderable {
         x += sg.text.length
       }
     }
-    // tapky: len do buniek dazda, text a kod ostavaju nedotknute (miesto sa vybera tam, kde je najmenej textu)
-    for (const { f, t, reveal, hold, dissolve } of feet) {
+    // otlacky: len do buniek dazda, text a kod ostavaju nedotknute (miesto sa vybera tam, kde je najmenej textu)
+    for (const { f, t, reveal, hold, dissolve } of prints) {
       const fade = t > reveal + hold ? (t - reveal - hold) / dissolve : 0
+      const st = f.stream
+      if (st) { // 足 prud: hlava zhora nadol za cas vykreslovania, stopa ostava, zmizne spolu s otlackom
+        const head = Math.min(h - 1, Math.floor((t / reveal) * h))
+        for (let r = 0; r <= head; r++) {
+          if (covered(r, st.x) || covered(r, st.x + 1)) continue // nikdy cez text ani kod
+          if (fade > 0 && st.n[r] < fade) continue
+          const dist = head - r
+          const fg = t < reveal && dist === 0 ? C.head : t < reveal && dist <= 2 ? C.l3 : fade > 0.5 ? C.l1 : C.l2
+          buffer.drawText(STREAM_KANJI, x0 + st.x, y0 + r, fg, C.bg) // siroky znak: zaberie bunky x a x+1
+        }
+      }
       for (const cell of f.cells.values()) {
         if (covered(cell.r, cell.c)) continue // nikdy cez text ani bloky kodu - len do buniek dazda
-        if (t < reveal && cell.y * 0.75 + cell.n * 0.25 > t / reveal) continue
+        if (cell.lit < 0) { // este nevykreslena: front ide zhora nadol; kvapka, ktora prave prechadza bunkou tesne pred frontom, ju "zapali" skor
+          const p = t / reveal
+          let on = p >= cell.th
+          if (!on && p >= cell.th - 0.15) { const d = this._mxDrops[cell.c]; if (d) { const hd = Math.floor(d.y); on = hd >= cell.r && hd - cell.r <= 2 } }
+          if (!on) continue
+          cell.lit = t
+        }
+        const fresh = t - cell.lit < 0.25 // prave vykreslena bunka chvilu svieti ako hlava kvapky
         if (fade > 0 && cell.n < fade) continue
-        if (Math.random() < 0.04) cell.g = FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] // jemne blikanie
+        if (Math.random() < 0.04) cell.g = PRINT_GLYPHS[rnd(PRINT_GLYPHS.length)] // jemne blikanie
         const ch = cell.g
-        const fg = cell.edge ? (fade > 0.5 ? C.l3 : C.head) : fade > 0.5 ? C.l2 : C.l3
+        const fg = fresh ? C.head : cell.edge ? (fade > 0.5 ? C.l3 : C.head) : fade > 0.5 ? C.l2 : C.l3
         buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0) // bez farby pozadia (styl v1.0.0)
       }
     }
@@ -754,17 +862,17 @@ export default Plugin.define({
       return show
     }
 
-    // raz za minutu tapka: lava, o minutu prava, dookola
-    const FEET_EVERY_MS = 60000
-    let nextFeetAt = Date.now() + FEET_EVERY_MS
+    // raz za minutu otlacok: lavy, o minutu pravy, dookola
+    const PRINT_EVERY_MS = 60000
+    let nextPrintAt = Date.now() + PRINT_EVERY_MS
     let nextSide = "left"
     let nextTpl = 0
-    const showFeet = (side, holdMs) => {
+    const showPrints = (side, holdMs) => {
       const sides = side === "both" ? ["left", "right"] : [side]
       const tpl = nextTpl
-      nextTpl = (nextTpl + 1) % FOOT_TEMPLATES.length // kazda dalsia ťapka = dalsia sablona
-      for (const v of views) v.mxFeet(sides, holdMs, tpl)
-      log(`feet ${sides.join("+")} tpl=${tpl} views=${views.size}`)
+      nextTpl = (nextTpl + 1) % PRINT_TEMPLATES.length // kazdy dalsi otlacok = dalsia sablona
+      for (const v of views) v.mxPrints(sides, holdMs, tpl)
+      log(`print ${sides.join("+")} tpl=${tpl} views=${views.size}`)
     }
     const SCROLL_PAUSE_MS = 400
     // PageUp / PageDown: len pocuvame (nic neblokujeme), natívne OpenCode bindingy ostavaju
@@ -801,7 +909,7 @@ export default Plugin.define({
         if (!refresh()) return
         const sid = currentSession()
         if (sid !== lastSession) { lastSession = sid; if (sid) seed(sid) }
-        if (Date.now() >= nextFeetAt) { nextFeetAt = Date.now() + FEET_EVERY_MS; showFeet(nextSide); nextSide = nextSide === "left" ? "right" : "left" }
+        if (Date.now() >= nextPrintAt) { nextPrintAt = Date.now() + PRINT_EVERY_MS; showPrints(nextSide); nextSide = nextSide === "left" ? "right" : "left" }
         for (const v of views) {
           // pocas scrollovania (a 400 ms po nom) dazd stoji -> scroll je plynuly
           if (Date.now() - v._mxLastScroll < SCROLL_PAUSE_MS) continue
@@ -822,7 +930,7 @@ export default Plugin.define({
         refresh()
         context.ui.toast.show({
           title: enabled ? "MATRIX ON" : "MATRIX OFF",
-          message: enabled ? "Wake up, Neo..." : "Standardny vystup OpenCode.",
+          message: enabled ? "Wake up, Neo..." : "Standard OpenCode output.",
           variant: enabled ? "success" : "info",
           duration: 2000,
         })
@@ -832,45 +940,46 @@ export default Plugin.define({
       }
     }
 
-    // /matrix foot [left|right] = jedna tapka, /matrix feet = obe naraz (alias tapka / tapky)
-    const footCommand = (a, totalMs) => {
-      const m = /^(foot|feet|tapka|ťapka|tapky|ťapky)(?:\s+(\S+))?\s*$/.exec(a)
+    // /matrix <prikaz> [left|right] = jeden otlacok, <prikaz2> = oba naraz (prikazy su v regulernom vyraze nizsie)
+    const printCommand = (a, totalMs) => {
+      const m = /^(\x66oot|\x66eet|\x74apka|\u0165apka|\x74apky|\u0165apky)(?:\s+(\S+))?\s*$/.exec(a)
       if (!m) return false
-      const both = /^(feet|tapky|ťapky)$/.test(m[1]) && !m[2]
+      const both = /^(\x66eet|\x74apky|\u0165apky)$/.test(m[1]) && !m[2]
       let side
       if (both) side = "both"
       else if (m[2] && /^(r|right|prava|pravá|p)$/.test(m[2])) side = "right"
       else if (m[2] && /^(l|left|lava|ľavá|lavá)$/.test(m[2])) side = "left"
       else { side = nextSide; nextSide = side === "left" ? "right" : "left" }
       if (!enabled) toggle(true)
-      showFeet(side, totalMs)
-      try { context.ui.toast.show({ message: `Matrix: ${side === "both" ? "left + right foot" : side + " foot"}`, variant: "info" }) } catch {}
+      showPrints(side, totalMs)
+      try { context.ui.toast.show({ message: `Matrix: ${side === "both" ? "left + right" : side}`, variant: "info" }) } catch {}
       return true
     }
+    // Ctrl+P menu: len "Matrix: On" a "Matrix: Off". /matrix [on|off|...] funguje pisane, ostatne podprikazy v menu nie su.
     context.keymap.layer(() => ({
       mode: "global",
       commands: [{
-        id: "rfs.matrix.foot",
-        title: "Matrix: foot imprint (one, alternating)",
+        id: "rfs.matrix.on",
+        title: "Matrix: On",
         group: "Matrix",
         palette: true,
-        run: () => footCommand("foot"),
+        run: () => toggle(true),
       }, {
-        id: "rfs.matrix.feet",
-        title: "Matrix: feet imprint (left + right)",
+        id: "rfs.matrix.off",
+        title: "Matrix: Off",
         group: "Matrix",
         palette: true,
-        run: () => footCommand("feet"),
+        run: () => toggle(false),
       }, {
         id: "rfs.matrix.toggle",
-        title: "Matrix rezim: zapnut/vypnut",
+        title: "Matrix: On/Off",
         group: "Matrix",
         bind: "<leader>k",
-        palette: true,
+        palette: false,
         slash: { name: "matrix", aliases: ["neo"], arguments: true },
         run: (input) => {
           const a = String(input ?? "").trim().toLowerCase()
-          if (footCommand(a)) return
+          if (printCommand(a)) return
           toggle(a === "on" || a === "zapni" ? true : a === "off" || a === "vypni" ? false : undefined)
         },
       }],
@@ -945,7 +1054,7 @@ export default Plugin.define({
         setTimeout(() => dumpTree("terminal"), 3000)
       }, 4000)
     }
-    // selftest: rovnaky prikaz ako /matrix <OPENCODE_MATRIX_CMD> (napr. "foot left", "feet")
+    // selftest: rovnaky prikaz ako /matrix <OPENCODE_MATRIX_CMD> (napr. "on")
     if (mode === "off" && !globalThis.__rfsMatrixSelftest) {
       globalThis.__rfsMatrixSelftest = true
       setTimeout(() => { toggle(false); log("SELFTEST off") }, 2500)
@@ -956,15 +1065,15 @@ export default Plugin.define({
         toggle(true)
         if (mode === "cmdT") { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
         // dlhsie drzanie len pre screenshot (OPENCODE_MATRIX_HOLD ms)
-        setTimeout(() => log(`SELFTEST cmd "${process.env.OPENCODE_MATRIX_CMD}" -> ${footCommand(String(process.env.OPENCODE_MATRIX_CMD ?? "").toLowerCase(), Number(process.env.OPENCODE_MATRIX_HOLD) || undefined)}`), 3000)
+        setTimeout(() => log(`SELFTEST cmd "${process.env.OPENCODE_MATRIX_CMD}" -> ${printCommand(String(process.env.OPENCODE_MATRIX_CMD ?? "").toLowerCase(), Number(process.env.OPENCODE_MATRIX_HOLD) || undefined)}`), 3000)
       }, 2500)
     }
-    if (/^feet[LRB]T?$/.test(mode ?? "") && !globalThis.__rfsMatrixSelftest) {
+    if (/^print[LRB]T?$/.test(mode ?? "") && !globalThis.__rfsMatrixSelftest) {
       globalThis.__rfsMatrixSelftest = true
       setTimeout(() => {
         toggle(true)
         if (mode.endsWith("T")) { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
-        setTimeout(() => showFeet(mode.startsWith("feetL") ? "left" : mode.startsWith("feetB") ? "both" : "right", 32000), 1500) // dlhsie len pre screenshot
+        setTimeout(() => showPrints(mode.startsWith("printL") ? "left" : mode.startsWith("printB") ? "both" : "right", 32000), 1500) // dlhsie len pre screenshot
       }, 2500)
     }
     if ((mode === "on" || mode === "1" || mode === "termon") && !globalThis.__rfsMatrixSelftest) {
@@ -977,7 +1086,7 @@ export default Plugin.define({
       }, 2500)
     }
 
-    log(`setup ok v6.1 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
+    log(`setup ok v6.2 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
     return () => { for (const c of cleanups) { try { c() } catch {} } log("cleanup") }
   },
 })

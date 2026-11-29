@@ -15,7 +15,7 @@ The same files run on Windows x64, Windows ARM64, Linux, and macOS — the plugi
 - Code blocks, `write` contents, and `edit`/patch diffs use **standard OpenCode syntax colors on black**
 - Long messages keep OpenCode formatting: headings, lists, paragraphs, and indented wrapping
 - The right-hand panel, the terminal, the prompt, and the status bar use the dark-green `#020a03` background **without rain**; only the chat area is black with rain
-- Once a minute the rain draws a large bare left or right foot imprint (they alternate; the original v1.0.0 sole shape with five separate toes, scaled to most of the chat height and never below one third) at a random spot inside the chat area — never clipped by the window edge, the side panel, or the terminal, and drawn only into the rain cells, never over text or code blocks — holds it for 3–7 seconds, then dissolves back into the rain
+- Once a minute the rain draws a large imprint shape (left and right versions alternate) at a random spot inside the chat area. It fills in from the top down within about 2 seconds, with a stream of kanji glyphs running beside it, stays for 3–7 seconds, then dissolves back into the rain. It is drawn only into the rain cells, never over text or code blocks, and never clipped by the window edge, the side panel, or the terminal
 - Smooth scrolling through long conversations with the mouse wheel and `PageUp` / `PageDown` while the rain is on (the rain pauses briefly while you scroll)
 - Toggle with `/matrix`, `/neo`, or `Ctrl+X` then `K`
 
@@ -57,11 +57,7 @@ Restart OpenCode after installing. Then turn the mode on with `/matrix` or `Ctrl
 | `/matrix` or `/neo` | Toggle on/off |
 | `/matrix on` / `/matrix off` | Force on or off |
 | `Ctrl+X` then `K` | Toggle |
-| `Ctrl+P` → “Matrix rezim: zapnut/vypnut” | Toggle from the command palette |
-| `/matrix foot` | Show one foot imprint now (alternates left/right) |
-| `/matrix foot left` / `/matrix foot right` | Show the left or right foot imprint now |
-| `/matrix feet` (alias `/matrix tapky`) | Show the left and right imprints at the same time |
-| `Ctrl+P` → “Matrix: foot imprint” / “Matrix: feet imprint” | Same from the command palette |
+| `Ctrl+P` → “Matrix: On” / “Matrix: Off” | Turn on or off from the command palette |
 | Mouse wheel, `PageUp` / `PageDown` | Scroll the chat while the rain is on |
 
 The on/off state is remembered across restarts and applies to every open OpenCode window.
@@ -78,11 +74,3 @@ State files (created at runtime, not part of this repo):
 ## License
 
 [MIT](LICENSE)
-
-## Tests
-
-```sh
-node test/toecheck.mjs     # every foot (left and right) has exactly 5 separate toes
-node test/themecheck.mjs   # prompt, terminal, sidebar and status bar stay dark green (#020a03)
-python3 test/greencheck.py screenshot.png   # same check on a real screenshot (needs Pillow)
-```
