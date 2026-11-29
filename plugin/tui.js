@@ -1,8 +1,8 @@
-// RFS Matrix v2 - OpenCode v2 TUI plugin (ciste JS, bez nativneho kodu -> ARM64 OK)
-// /matrix, /neo, ctrl+x k, Ctrl+P "Matrix rezim" prepina:
-//   ON : takmer cele okno session prekryje zeleny Matrix dazd a cez neho ide citatelny
-//        vypis riadok za riadkom (premyslanie, odpoved, tooly), najnovsi dole. Prompt dole ostava viditelny a pouzitelny. Tema matrix-rain.
-//   OFF: povodna tema, standardny vystup OpenCode.
+// RFSMatrix - OpenCode v2 TUI plugin (pure JavaScript, no native code, so x64 and ARM64 both work)
+// /matrix, /neo, Ctrl+X then K, Ctrl+P "Matrix: On" / "Matrix: Off" switch the mode:
+//   ON : the chat area fills with green Matrix rain; thinking, answers and tools stay readable on top of it,
+//        newest at the bottom. The prompt stays visible and usable. Theme: matrix-rain.
+//   OFF: the previous theme and the standard OpenCode output.
 import { Plugin } from "@opencode/plugin/tui"
 import { Renderable, RGBA } from "@opentui/core"
 import { onCleanup } from "solid-js"
@@ -15,6 +15,7 @@ const THEME = "matrix-rain"
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CONFIG_DIR = path.resolve(PLUGIN_DIR, "..", "..")
 const CLI_JSON = path.join(CONFIG_DIR, "cli.json")
+const CLI_SCHEMA = "https://opencode.ai/v2/cli.json"
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "opencode")
 const STATE_FILE = path.join(STATE_DIR, "matrix-state.json")
 const LOG_FILE = path.join(STATE_DIR, "matrix-plugin.log")
@@ -58,12 +59,31 @@ function writeJSON(file, value) {
 }
 const readState = () => readJSON(STATE_FILE, { enabled: false, previousTheme: null })
 
-// ---- toggle: stav + tema v cli.json (OpenCode ho nacita za behu) ----
+// ---- toggle: on/off state + theme in cli.json (OpenCode reloads it while running) ----
+// cli.json missing (clean install): created on "on" with a minimal content; nothing to do on "off".
+// cli.json present but not valid JSON: never overwritten; an English error is logged and shown as a toast.
+// All other settings in cli.json are preserved; only theme.name is changed.
+function readCliJson() {
+  if (!fs.existsSync(CLI_JSON)) return null
+  let raw
+  try { raw = fs.readFileSync(CLI_JSON, "utf8").replace(/^\uFEFF/, "") }
+  catch (err) { throw new Error(`Cannot read ${CLI_JSON}: ${err?.message || err}`) }
+  let cli
+  try { cli = JSON.parse(raw) }
+  catch { throw new Error(`${CLI_JSON} is not valid JSON, so it was left unchanged. Fix or remove it, then try again.`) }
+  if (!cli || typeof cli !== "object" || Array.isArray(cli)) throw new Error(`${CLI_JSON} does not contain a JSON object, so it was left unchanged.`)
+  return cli
+}
 function applyTheme(on, state) {
-  const cli = readJSON(CLI_JSON, null)
-  if (!cli || typeof cli !== "object") throw new Error("cli.json sa neda precitat: " + CLI_JSON)
-  if (!fs.existsSync(CLI_JSON + ".matrix-backup")) fs.copyFileSync(CLI_JSON, CLI_JSON + ".matrix-backup")
-  const theme = { ...(cli.theme || {}) }
+  let cli = readCliJson()
+  if (!cli) {
+    if (!on) return // no cli.json: OpenCode already uses its default theme
+    cli = { $schema: CLI_SCHEMA }
+    log(`cli.json not found, creating ${CLI_JSON}`)
+  } else if (on && !fs.existsSync(CLI_JSON + ".matrix-backup")) {
+    fs.copyFileSync(CLI_JSON, CLI_JSON + ".matrix-backup") // one-time backup of the original file (only when it existed before "on")
+  }
+  const theme = { ...(cli.theme && typeof cli.theme === "object" ? cli.theme : {}) }
   if (on) {
     if (theme.name === THEME) return
     state.previousTheme = theme.name ?? null
@@ -73,7 +93,8 @@ function applyTheme(on, state) {
     if (state.previousTheme) theme.name = state.previousTheme
     else delete theme.name
   }
-  cli.theme = theme
+  if (Object.keys(theme).length) cli.theme = theme
+  else delete cli.theme
   writeJSON(CLI_JSON, cli)
 }
 function toggleMatrix(force) {
@@ -107,9 +128,9 @@ function wrap(text, width) {
   return out
 }
 
-// ---- kod v standardnych farbach OpenCode (default tema "opencode", dark) ----
+// ---- code in the standard OpenCode colors (default "opencode" theme, dark) ----
 const CODE = {
-  bg: RGBA.fromHex("#000000"), // cierne pozadie ako dazd
+  bg: RGBA.fromHex("#000000"), // black background, same as the rain
   text: RGBA.fromHex("#eeeeee"),
   comment: RGBA.fromHex("#808080"),
   keyword: RGBA.fromHex("#9d7cd8"),
@@ -154,7 +175,7 @@ function highlight(line, lang) {
   return segs
 }
 const MAX_CODE_LINES = 60
-const MD_CODE = RGBA.fromHex("#7fd88f") // inline `kod` - standardna farba OpenCode
+const MD_CODE = RGBA.fromHex("#7fd88f") // inline `code` - standard OpenCode color
 function codeEntryFor(name, input) {
   if (!input || typeof input !== "object") return null
   const file = input.filePath ?? input.file_path ?? input.path
@@ -172,7 +193,7 @@ function codeEntryFor(name, input) {
   }
   return null
 }
-// jeden zaznam -> riadky na obrazovke (proza sa zalamuje, kod ostava po riadkoch)
+// one entry -> screen lines (prose wraps, code keeps its lines)
 function entryLines(e, width) {
   const len = e.kind === "code" || e.kind === "diff" ? e.lines.length : e.text.length
   if (e._c && e._c.width === width && e._c.len === len) return e._c.lines
@@ -180,12 +201,12 @@ function entryLines(e, width) {
   const codeLines = (lines, lang) => {
     const shown = lines.slice(0, MAX_CODE_LINES)
     for (const l of shown) out.push({ kind: "code", lang, text: l.replace(/\t/g, "  ").slice(0, width - 2) })
-    if (lines.length > MAX_CODE_LINES) out.push({ kind: "code", lang: "", text: `... (+${lines.length - MAX_CODE_LINES} riadkov)` })
+    if (lines.length > MAX_CODE_LINES) out.push({ kind: "code", lang: "", text: `... (+${lines.length - MAX_CODE_LINES} lines)` })
   }
   if (e.kind === "code") codeLines(e.lines, e.lang)
   else if (e.kind === "diff") {
     for (const l of e.lines.slice(0, MAX_CODE_LINES)) out.push({ kind: l.sign === "+" ? "add" : l.sign === "-" ? "del" : "ctx", lang: e.lang, text: (l.sign + " " + l.text.replace(/\t/g, "  ")).slice(0, width - 2) })
-    if (e.lines.length > MAX_CODE_LINES) out.push({ kind: "ctx", text: `... (+${e.lines.length - MAX_CODE_LINES} riadkov)` })
+    if (e.lines.length > MAX_CODE_LINES) out.push({ kind: "ctx", text: `... (+${e.lines.length - MAX_CODE_LINES} lines)` })
   } else {
     const re = /(?:^|\n)[ \t]*```([\w#+.-]*)[^\n]*\n([\s\S]*?)(?:\n[ \t]*```[^\n]*|$)/g
     let last = 0, m, prefix = ""
@@ -207,7 +228,7 @@ function entryLines(e, width) {
   return out
 }
 
-// ---- markdown ako v OpenCode: nadpisy, zoznamy, odstavce, citacie; zalamovanie so zachovanim odsadenia ----
+// ---- markdown like OpenCode: headings, lists, paragraphs, quotes; wrapping keeps indentation ----
 function inlineSegs(text) {
   const out = []
   const re = /(\*\*|__)(.+?)\1|`([^`]+)`|(?<![\w*])\*(?!\s)([^*]+?)\*(?![\w*])|\[([^\]]+)\]\(([^)]+)\)/g
@@ -223,7 +244,7 @@ function inlineSegs(text) {
   if (last < text.length) out.push({ text: text.slice(last), st: "" })
   return out
 }
-// zalomi segmenty na sirku; first = prefix prveho riadku, cont = prefix dalsich riadkov
+// wraps segments to a width; first = prefix of the first line, cont = prefix of the following lines
 function wrapSegs(segs, width, first, cont, baseSt) {
   const words = []
   for (const sg of segs) for (const part of sg.text.split(/(\s+)/)) if (part) words.push({ text: /^\s+$/.test(part) ? " " : part, st: sg.st || baseSt || "" })
@@ -235,7 +256,7 @@ function wrapSegs(segs, width, first, cont, baseSt) {
   }
   for (let w of words) {
     if (w.text === " ") { if (cur.length > 1) { cur.push(w); len += 1 } continue }
-    while (len + w.text.length > width && w.text.length > width - cont.length) { // pridlhe slovo
+    while (len + w.text.length > width && w.text.length > width - cont.length) { // word longer than the line
       if (len >= width - 1) flush()
       const room = width - len
       cur.push({ text: w.text.slice(0, room), st: w.st }); len += room
@@ -280,30 +301,28 @@ function mdLines(body, width, kind, prefix, out) {
   while (out.length && out[out.length - 1].blank) out.pop()
 }
 
-// ---- otlacok z dazda: tvar lavej strany, prava je zrkadlo ----
-// u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
-// ---- otlacok z dazda: tvar lavej strany, prava je zrkadlo ----
-// u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
+// ---- imprint drawn by the rain: left shape, the right one is its mirror ----
+// u = horizontal (in shape lengths, inner side to the right), v = 0 heel .. 1 tip
 const TOES = [[0.13, 0.865, 0.058, 0.08], [0.033, 0.9, 0.034, 0.055], [-0.04, 0.89, 0.03, 0.05], [-0.105, 0.86, 0.027, 0.045], [-0.163, 0.815, 0.024, 0.04]]
 function inShapeV1(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   for (const [cx, cy, rx, ry] of TOES) if (ell(cx, cy, rx, ry)) return true
-  // vyrazna klenba: vnutorna strana stredu nohy je hlboko vykrojena (aj z patky a brusky)
+  // deep arch: the inner side of the middle part is cut out
   if (v > 0.16 && v < 0.62) {
     const t = (v - 0.16) / 0.46
     const inner = 0.13 + 0.04 * t - 0.2 * Math.pow(Math.sin(Math.PI * t), 0.75)
     if (u > inner) return false
   }
-  if (ell(0, 0.14, 0.125, 0.14)) return true // patka
-  if (ell(0.03, 0.6, 0.185, 0.135)) return true // bruska pod prstami
-  if (v >= 0.12 && v <= 0.62) { // vonkajsi pas stredu nohy
+  if (ell(0, 0.14, 0.125, 0.14)) return true // heel
+  if (ell(0.03, 0.6, 0.185, 0.135)) return true // ball
+  if (v >= 0.12 && v <= 0.62) { // outer band of the middle part
     const t = (v - 0.12) / 0.5
     if (u >= -0.12 - 0.05 * t && u <= 0.11 + 0.05 * t) return true
   }
   return false
 }
 const PRINT_GLYPHS = "0123456789Z:=+*<>¦"
-// podrazka bez prstov = presne v1.0.0 inShapeV1, len bez prstov (prsty sa kreslia zvlast, vzdy 5 oddelenych)
+// v1.0.0 outline without toes (toes are drawn separately, always 5 separate pads)
 function inSole(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   if (v > 0.16 && v < 0.62) {
@@ -319,11 +338,10 @@ function inSole(u, v) {
   }
   return false
 }
-// jedna sablona = povodny tvar z v1.0.0 (lava noha; prava je zrkadlo)
-// ---- hladky obrys podrazky ako uzavrety centripetalny Catmull-Rom spline ----
-// body (u, v) pre lavu nohu: u>0 = vnutorna strana (palec), v 0 patka .. 1 spicka prstov
-// obrys sa navzorkuje na ~480 bodov a bunka patri do podrazky, ak >= 50 % jej plochy je vnutri
-// (supersampling 4x4) -> ziadne zuby ani ostre rohy pri lubovolnej vyske
+// ---- smooth outline as a closed centripetal Catmull-Rom spline ----
+// points (u, v) for the left shape: u > 0 = inner side, v 0 heel .. 1 tip
+// the outline is sampled to ~480 points; a cell belongs to the shape when >= 50 % of its area is inside
+// (4x4 supersampling) -> no jaggies or sharp corners at any height
 function catmullRomClosed(P, per = 40) {
   const n = P.length, out = []
   const d = (a, b) => Math.max(1e-6, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1])))
@@ -350,7 +368,7 @@ function polyContains(poly, x, y) {
 }
 function splineSole(ctrl) {
   const poly = catmullRomClosed(ctrl)
-  // rychle: pre kazdy riadok vzoriek (v) sa raz spocitaju priesecniky obrysu (scanline), potom je test O(pocet priesecnikov)
+  // fast: outline crossings are computed once per sample row (scanline); each test is then O(crossings)
   const scan = new Map()
   const xs = (v) => {
     let r = scan.get(v)
@@ -371,19 +389,19 @@ function splineSole(ctrl) {
   f.cover = true
   return f
 }
-// spolocne: patka (uzsia, okruhla), vonkajsia hrana, bruska (siroka pod palcom) a jej horna hrana
-// ako v1.0.0 (prsty sedia rovnako). Lisi sa len vnutorna klenba.
+// shared parts: heel (narrow, round), outer edge, ball (wide on the inner side) and its top edge
+// as in v1.0.0 (toes sit at the same place). Only the inner arch differs.
 const HEEL_OUT = [[-0.085, 0.03], [-0.118, 0.1], [-0.125, 0.19], [-0.128, 0.3], [-0.138, 0.42], [-0.155, 0.53], [-0.162, 0.62], [-0.148, 0.68]]
 const BALL_TOP = [[-0.11, 0.715], [-0.04, 0.735], [0.04, 0.742], [0.12, 0.725], [0.18, 0.69], [0.21, 0.635]]
 const HEEL_IN = [[0.116, 0.105], [0.09, 0.038], [0.0, 0.004]]
-// klenba: asymetricka, najhlbsie miesto blizsie k patke, mierny nabeh od brusky (variant B)
+// arch: asymmetric, deepest point closer to the heel, gentle slope from the ball
 const ARCH_B = [[0.188, 0.585], [0.11, 0.525], [0.025, 0.46], [-0.022, 0.39], [-0.028, 0.33], [0.012, 0.255], [0.088, 0.183]]
 const SOLE_B = splineSole([...HEEL_OUT, ...BALL_TOP, ...ARCH_B, ...HEEL_IN])
-// jedna sablona: hladky spline obrys (variant B), lava noha; prava je zrkadlo
+// one template: smooth spline outline (left shape; the right one is its mirror)
 const PRINT_TEMPLATES = [{ sole: SOLE_B, toes: TOES }]
-// tvar otlacku v bunkach - podrazka presne ako v1.0.0, proporcionalne zvacsena (stlpce = 2 x riadky);
-// prsty v povodnej velkosti, ale vzdy 5 samostatnych: medzi sebou aj od brusky aspon 1 bunka (aj diagonalne)
-// a posunute k bruske tak, aby medzera bola len ~1 bunka
+// imprint shape in cells, scaled proportionally (columns = 2 x rows);
+// toes keep their size but are always 5 separate pads: at least 1 cell apart from each other and from the ball
+// (diagonals too), moved towards the ball so the gap is only ~1 cell
 function printShape(side, rows, tpl) {
   const T = PRINT_TEMPLATES[tpl % PRINT_TEMPLATES.length]
   const cols = rows * 2
@@ -396,7 +414,7 @@ function printShape(side, rows, tpl) {
     const v = (rows - r - 0.5) / rows
     for (let c = -halfW; c <= halfW; c++) {
       let hit
-      if (T.sole.cover) { // podiel plochy bunky vnutri obrysu (4x4 vzorky) -> hladky okraj bez zubov
+      if (T.sole.cover) { // share of the cell inside the outline (4x4 samples) -> smooth edge without jaggies
         let n = 0
         for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (T.sole((mirror * (c + (i + 0.5) / 4)) / cols, (rows - r - (j + 0.5) / 4) / rows)) n++
         hit = n >= 8
@@ -416,19 +434,19 @@ function printShape(side, rows, tpl) {
       for (let c = -halfW; c <= halfW; c++) { const u = (mirror * (c + 0.5)) / cols; if (((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1) mine.push([r, c]) }
     }
     const r0 = Math.round(rows - cy * rows - 0.5), c0 = Math.round(mirror * cx * cols - 0.5)
-    if (!mine.length) mine = [[r0, c0]] // prst pri malom rozliseni: aspon 1 bunka
-    // posun prst dole k bruske, kym od nej zostane 1 bunka medzera (povodna velkost prsta)
+    if (!mine.length) mine = [[r0, c0]] // at low resolution a toe is at least 1 cell
+    // move the toe down towards the ball until a 1-cell gap remains (original toe size)
     let k = 0, dx = 0
-    if (ti === 0) { // palec ostava presne tam, kde bol
+    if (ti === 0) { // the big toe stays exactly where it was
       while (k < maxShift && mine.every(([r, c]) => r + k + 1 < rows && !near(sole, r + k + 1, c))) k++
-    } else { // male prsty: az tesne nad brusku (~1 bunka); rohy, ktore by sa brusky dotkli, sa orezu
+    } else { // small toes: right above the ball (~1 cell); corners that would touch the ball are trimmed
       const keep = (kk) => mine.filter(([r, c]) => r + kk < rows && !near(sole, r + kk, c)).length
       const need = Math.max(1, Math.ceil(mine.length * 0.7))
       while (k < rows && keep(k + 1) >= need) k++
     }
     ti++
-    mine = mine.map(([r, c]) => [r + k, c + dx]).filter(([r, c]) => !clash(r, c)) // oddel od susednych prstov aj brusky
-    if (!mine.length) { // prst sa stratil -> zrekonstruuj ho ako samostatny vankusik co najblizsie k povodnemu miestu
+    mine = mine.map(([r, c]) => [r + k, c + dx]).filter(([r, c]) => !clash(r, c)) // keep apart from neighbouring toes and the ball
+    if (!mine.length) { // toe vanished -> rebuild it as a separate pad as close as possible to its place
       search: for (let d = 0; d <= 8; d++) for (const dc of [0, -mirror, mirror, -2 * mirror, 2 * mirror]) {
         for (const r of [r0 + k - d, r0 + k + d]) if (!clash(r, c0 + dc)) { mine = [[r, c0 + dc]]; break search }
       }
@@ -438,10 +456,10 @@ function printShape(side, rows, tpl) {
   }
   let minC = Infinity, maxC = -Infinity, minR = Infinity
   for (const [r, c] of cells) { if (c < minC) minC = c; if (c > maxC) maxC = c; if (r < minR) minR = r }
-  // posun, aby najlavejsia bunka bola v stlpci 0 a horny riadok nebol prazdny
+  // shift so the leftmost cell is in column 0 and the top row is not empty
   return { rows: rows - minR, width: maxC - minC + 1, cells: cells.map(([r, c]) => [r - minR, c - minC]), toeSizes }
 }
-// pocet samostatnych prstov (8-susedne komponenty okrem podrazky) - pre automaticku kontrolu
+// number of separate toes (8-connected components except the main shape) - for automatic checks
 function countToeBlobs(shape) {
   const set = new Set(shape.cells.map(([r, c]) => r * 4096 + c))
   const seen = new Set(), sizes = []
@@ -460,10 +478,10 @@ function countToeBlobs(shape) {
     sizes.push(n)
   }
   sizes.sort((a, b) => b - a)
-  return { blobs: sizes.length - 1, sizes: sizes.slice(1) } // najvacsi komponent = podrazka
+  return { blobs: sizes.length - 1, sizes: sizes.slice(1) } // largest component = main shape
 }
-// otlacky (jeden alebo par vedla seba) velke: ~80-90 % vysky chatu, nikdy menej ako 1/3,
-// vzdy cele vnutri okna chatu, na nahodnej vodorovnej pozicii
+// imprints (one or a pair side by side) are large: ~80-90 % of the chat height, never below 1/3,
+// always fully inside the chat area, at a random horizontal position
 function buildPrints(sides, w, h, covered, scale, tpl) {
   const GAP = 3
   const minRows = Math.max(6, Math.ceil(h / 3))
@@ -474,15 +492,15 @@ function buildPrints(sides, w, h, covered, scale, tpl) {
     const total = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
     if (total <= w - 2) break
     if (rows > minRows) rows = Math.max(minRows, Math.floor(rows * 0.92))
-    else if (rows > 6) rows-- // ani 1/3 sa nezmesti na sirku: radsej mensia, ale cela viditelna
+    else if (rows > 6) rows-- // even 1/3 does not fit the width: smaller, but fully visible
     else return null
   }
   const blockW = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
-  rows = Math.max(...shapes.map((sh) => sh.rows)) // skutocna vyska tvaru (bez prazdnych riadkov)
+  rows = Math.max(...shapes.map((sh) => sh.rows)) // actual shape height (without empty rows)
   const cands = []
   let best = 0
   for (let top = 0; top <= h - rows - 1; top++) {
-    const M = w - blockW >= 12 ? 5 : 1 // okraj 5 buniek pre 足 prud vedla otlacku (ak je miesto)
+    const M = w - blockW >= 12 ? 5 : 1 // 5-cell margin for the kanji stream next to the imprint (when there is room)
     for (let left = M; left <= w - blockW - M; left++) {
       let free = 0, n = 0, x = left
       for (const sh of shapes) { for (const [r, c] of sh.cells) { n++; if (!covered(top + r, x + c)) free++ } x += sh.width + GAP }
@@ -492,7 +510,7 @@ function buildPrints(sides, w, h, covered, scale, tpl) {
     }
   }
   if (!cands.length) return null
-  // nahodne miesto; mierne uprednostni miesta, kde je menej textu
+  // random spot; slightly prefers spots with less text
   const good = cands.filter((c) => c.score >= best - 0.3)
   const pick = good[rnd(good.length)]
   const out = []
@@ -502,7 +520,7 @@ function buildPrints(sides, w, h, covered, scale, tpl) {
     const cells = new Map()
     for (const [r0, c0] of sh.cells) {
       const r = pick.top + r0, c = x + c0
-      // th = kedy sa bunka objavi (0..1 z 2 s): zhora nadol (prsty -> patka) ako padajuci dazd, mierne nahodne po stlpcoch
+      // th = when the cell appears (0..1 of 2 s): top down like falling rain, slightly random per column
       if (!colJ.has(c)) colJ.set(c, Math.random() * 0.12)
       const th = Math.min(0.97, 0.82 * (r0 / rows) + colJ.get(c) + 0.06 * Math.random())
       cells.set(r * 4096 + c, { r, c, n: Math.random(), y: r0 / rows, th, lit: -1, edge: false, g: PRINT_GLYPHS[rnd(PRINT_GLYPHS.length)] })
@@ -517,23 +535,23 @@ function buildPrints(sides, w, h, covered, scale, tpl) {
   return out
 }
 
-// 足 prud vedla otlacku: 2 bunky siroky, 2 bunky medzera od okraja, na vonkajsej strane (lavy vlavo, pravy vpravo)
+// kanji stream next to the imprint: 2 cells wide, 2-cell gap from its edge, on the outer side (left shape on the left, right shape on the right)
 const STREAM_KANJI = "足"
 function printStreams(list, w, h) {
   const out = []
   list.forEach((cells, i) => {
     let minC = Infinity, maxC = -Infinity
     for (const cell of cells.values()) { if (cell.c < minC) minC = cell.c; if (cell.c > maxC) maxC = cell.c }
-    const leftX = minC - 4, rightX = maxC + 3 // medzera 2 bunky
+    const leftX = minC - 4, rightX = maxC + 3 // 2-cell gap
     const preferRight = list.length > 1 && i === list.length - 1
     const single = list.length === 1
-    let x = preferRight ? (rightX + 1 <= w - 1 ? rightX : -1) : (leftX >= 0 ? leftX : single && rightX + 1 <= w - 1 ? rightX : -1) // pri pare nikdy medzi ne
+    let x = preferRight ? (rightX + 1 <= w - 1 ? rightX : -1) : (leftX >= 0 ? leftX : single && rightX + 1 <= w - 1 ? rightX : -1) // never between the two shapes of a pair
     if (x < 0) { out.push(null); return }
     out.push({ x, n: Array.from({ length: h }, () => Math.random()) })
   })
   return out
 }
-// ---- Matrix renderable: kresli priamo do bufferu (lacne, bez Solid uzlov) ----
+// ---- Matrix renderable: draws straight into the buffer (cheap, no Solid nodes) ----
 class MatrixRain extends Renderable {
   constructor(ctx, options, feed) {
     super(ctx, options)
@@ -542,12 +560,12 @@ class MatrixRain extends Renderable {
     this._mxH = 0
     this._mxDrops = []
     this._mxChars = []
-    this._mxScroll = 0 // kolko riadkov sme odscrollovali hore od najnovsieho
+    this._mxScroll = 0 // how many lines we are scrolled up from the newest
     this._mxMaxScroll = 0
     this._mxLastScroll = 0
     this._mxProf = { n: 0, ms: 0, max: 0 }
   }
-  // koliesko mysi: overlay je navrchu, takze scroll dostane on -> scrollujeme vlastny vypis
+  // mouse wheel: the overlay is on top, so it gets the scroll -> scroll our own output
   mxScrollBy(n) {
     const next = Math.max(0, Math.min(this._mxMaxScroll, this._mxScroll + n))
     this._mxLastScroll = Date.now()
@@ -582,12 +600,12 @@ class MatrixRain extends Renderable {
       for (let k = 0; k < 2; k++) col[rnd(h)] = glyph()
     }
   }
-  // sides = ["left"] / ["right"] / ["left","right"] (par vedla seba), tpl = cislo sablony
+  // sides = ["left"] / ["right"] / ["left","right"] (pair side by side), tpl = template index
   mxPrints(sides, totalMs, tpl) {
-    // 2 s vykreslenie dazdom (zhora nadol, prsty -> patka), potom 3-7 s viditelna (vratane ~1.2 s rozpadu spat do dazda)
+    // drawn by the rain in 2 s (top down), then visible for 3-7 s (including ~1.2 s dissolving back into the rain)
     const total = totalMs ?? 3000 + Math.random() * 4000
     const group = { sides, scale: 0.8 + Math.random() * 0.1, tpl: tpl ?? 0, w: 0, h: 0, cells: null }
-    // novy otlacok nahradi predosly (aby sa velke otlacky neprekryvali)
+    // a new imprint replaces the previous one (so large imprints never overlap)
     this._mxPrintList = [{ group, start: Date.now(), hold: Math.max(600, total - 1200) }]
   }
   _mxPrintStates(covered) {
@@ -614,7 +632,7 @@ class MatrixRain extends Renderable {
     if (w <= 0 || h <= 0) return
     this._mxLayout(w, h)
     buffer.fillRect(x0, y0, w, h, C.bg)
-    // vypis ide normalne riadok za riadkom, najnovsi dole; dazd je okolo a nad nim
+    // output goes line by line, newest at the bottom; the rain is around and above it
     const t0 = performance.now()
     const lines = this._mxFeed(Math.max(10, w - 2), Math.max(0, h - 2), this)
     const textAt = new Map()
@@ -638,14 +656,14 @@ class MatrixRain extends Renderable {
         if (covered(r, x)) continue
         const dist = head - r
         let fg = dist === 0 ? C.head : dist <= 2 ? C.l3 : dist <= d.len * 0.45 ? C.l2 : dist <= d.len * 0.8 ? C.l1 : C.l0
-        if (dim > 0.5) fg = DIM.get(fg) // pocas otlacku dazd stmavne, aby vynikla
+        if (dim > 0.5) fg = DIM.get(fg) // the rain dims while an imprint is shown, so it stands out
         buffer.setCell(x0 + x, y0 + r, col[r], fg, C.bg)
       }
     }
-    // otlacok: dazd ho "vykresli" zhora nadol, chvilu drzi a potom sa rozsype spat do dazda
+    // imprint: the rain "draws" it top down, it holds for a while, then dissolves back into the rain
     for (const [r, item] of textAt) {
       if (item.kind === "code") {
-        // kod v standardnych farbach OpenCode
+        // code in the standard OpenCode colors
         buffer.fillRect(x0, y0 + r, w, 1, CODE.bg)
         let x = x0 + 2
         for (const seg of (item._hl ??= highlight(item.text, item.lang))) {
@@ -662,7 +680,7 @@ class MatrixRain extends Renderable {
         buffer.drawText(item.text, x0 + 2, y0 + r, fg, bg)
         continue
       }
-      // citatelne riadky: premyslanie = tlmena zelena kurziva (≋), odpoved = jasna zelena tucne (»), tooly (>)
+      // readable lines: thinking = muted green italic (≋), answer = bright green bold (»), tools (>)
       const style = STYLE[item.kind] ?? STYLE.text
       if (!item.segs) { buffer.drawText(item.text, x0 + 1, y0 + r, style.fg, C.bg, style.attr); continue }
       let x = x0 + 1
@@ -678,39 +696,39 @@ class MatrixRain extends Renderable {
         x += sg.text.length
       }
     }
-    // otlacky: len do buniek dazda, text a kod ostavaju nedotknute (miesto sa vybera tam, kde je najmenej textu)
+    // imprints: only into rain cells; text and code stay untouched (the spot with the least text is preferred)
     for (const { f, t, reveal, hold, dissolve } of prints) {
       const fade = t > reveal + hold ? (t - reveal - hold) / dissolve : 0
       const st = f.stream
-      if (st) { // 足 prud: hlava zhora nadol za cas vykreslovania, stopa ostava, zmizne spolu s otlackom
+      if (st) { // kanji stream: the head falls top down while the imprint is drawn, the trail stays, it vanishes with the imprint
         const head = Math.min(h - 1, Math.floor((t / reveal) * h))
         for (let r = 0; r <= head; r++) {
-          if (covered(r, st.x) || covered(r, st.x + 1)) continue // nikdy cez text ani kod
+          if (covered(r, st.x) || covered(r, st.x + 1)) continue // never over text or code
           if (fade > 0 && st.n[r] < fade) continue
           const dist = head - r
           const fg = t < reveal && dist === 0 ? C.head : t < reveal && dist <= 2 ? C.l3 : fade > 0.5 ? C.l1 : C.l2
-          buffer.drawText(STREAM_KANJI, x0 + st.x, y0 + r, fg, C.bg) // siroky znak: zaberie bunky x a x+1
+          buffer.drawText(STREAM_KANJI, x0 + st.x, y0 + r, fg, C.bg) // wide glyph: takes cells x and x+1
         }
       }
       for (const cell of f.cells.values()) {
-        if (covered(cell.r, cell.c)) continue // nikdy cez text ani bloky kodu - len do buniek dazda
-        if (cell.lit < 0) { // este nevykreslena: front ide zhora nadol; kvapka, ktora prave prechadza bunkou tesne pred frontom, ju "zapali" skor
+        if (covered(cell.r, cell.c)) continue // never over text or code blocks - rain cells only
+        if (cell.lit < 0) { // not drawn yet: the front moves top down; a drop passing the cell just ahead of the front lights it early
           const p = t / reveal
           let on = p >= cell.th
           if (!on && p >= cell.th - 0.15) { const d = this._mxDrops[cell.c]; if (d) { const hd = Math.floor(d.y); on = hd >= cell.r && hd - cell.r <= 2 } }
           if (!on) continue
           cell.lit = t
         }
-        const fresh = t - cell.lit < 0.25 // prave vykreslena bunka chvilu svieti ako hlava kvapky
+        const fresh = t - cell.lit < 0.25 // a freshly drawn cell glows like a drop head for a moment
         if (fade > 0 && cell.n < fade) continue
-        if (Math.random() < 0.04) cell.g = PRINT_GLYPHS[rnd(PRINT_GLYPHS.length)] // jemne blikanie
+        if (Math.random() < 0.04) cell.g = PRINT_GLYPHS[rnd(PRINT_GLYPHS.length)] // subtle flicker
         const ch = cell.g
         const fg = fresh ? C.head : cell.edge ? (fade > 0.5 ? C.l3 : C.head) : fade > 0.5 ? C.l2 : C.l3
-        buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0) // bez farby pozadia (styl v1.0.0)
+        buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0) // no background color (v1.0.0 style)
       }
     }
-    if (this._mxScroll > 0) { // ukazovatel, ze nie sme dole
-      const tag = ` ↓ ${this._mxScroll} riadkov nizsie · PgDn `
+    if (this._mxScroll > 0) { // indicator that we are not at the bottom
+      const tag = ` ↓ ${this._mxScroll} lines below · PgDn `
       buffer.drawText(tag, x0 + Math.max(0, w - tag.length - 1), y0 + h - 1, C.bg, C.text, BOLD)
     }
     const dt = performance.now() - t0
@@ -725,7 +743,7 @@ export default Plugin.define({
     let enabled = readState().enabled === true
     const views = new Set()
     const feeds = new Map() // rootSessionID -> [{kind, text}]
-    const fver = new Map() // rootSessionID -> verzia feedu (zmena = treba prepocitat riadky)
+    const fver = new Map() // rootSessionID -> feed version (a change means lines must be recomputed)
     const bump = (sid) => fver.set(sid, (fver.get(sid) ?? 0) + 1)
     const MAX_SEED_MSGS = 200, MAX_ENTRIES = 600
     let lastSession
@@ -762,7 +780,7 @@ export default Plugin.define({
       bump(root(sid))
       return f[f.length - 1]
     }
-    const live = new Map() // "sid:type" -> entry ktoru dopisujeme
+    const live = new Map() // "sid:type" -> entry being appended to
     const append = (sid, kind, prefix, delta) => {
       const key = root(sid) + ":" + kind
       let e = live.get(key)
@@ -771,8 +789,7 @@ export default Plugin.define({
       bump(root(sid))
     }
 
-    // riadky pre citatelne riadky: zalomene na sirku, najnovsie na konci
-    // vsetky riadky feedu zalomene na sirku (cache podla verzie feedu a sirky), najnovsie na konci
+        // all feed lines wrapped to the width (cached by feed version and width), newest last
     let flat = { sid: null, width: 0, ver: -1, lines: [] }
     const flatFor = (sid, width) => {
       const f = feedOf(sid)
@@ -780,22 +797,22 @@ export default Plugin.define({
       if (flat.sid === sid && flat.width === width && flat.ver === ver) return flat.lines
       const lines = []
       for (const e of f) {
-        const el = entryLines(e, width) // kazdy zaznam ma vlastnu cache, prepocita sa len zmeneny
+        const el = entryLines(e, width) // each entry has its own cache; only changed entries are recomputed
         if (!el.length) continue
-        if (lines.length) lines.push(null) // prazdny riadok medzi blokmi (je v nom dazd)
+        if (lines.length) lines.push(null) // empty line between blocks (rain shows in it)
         for (const l of el) lines.push(l)
       }
       flat = { sid, width, ver, lines }
       return lines
     }
-    // len viditelne okno riadkov (podla scrollu), nic viac sa nekresli
+    // only the visible window of lines (by scroll position) is drawn
     const linesFor = (width, count, view) => {
       const sid = currentSession()
       if (!sid || count <= 0) return []
       const all = flatFor(sid, width)
       const total = all.length
       if (view) {
-        // ked pride novy text a user je odscrollovany hore, drzime mu poziciu
+        // when new text arrives while the user is scrolled up, keep their position
         if (view._mxSid === sid && view._mxWidth === width && view._mxScroll > 0 && total > view._mxTotal) view._mxScroll += total - view._mxTotal
         if (view._mxSid !== sid) view._mxScroll = 0
         view._mxSid = sid; view._mxWidth = width; view._mxTotal = total
@@ -809,12 +826,12 @@ export default Plugin.define({
 
     const sizeOf = () => {
       const st = readState()
-      const reserve = Math.max(3, Math.min(20, Number(st.reserve) || 7)) // riadky dole pre prompt
+      const reserve = Math.max(3, Math.min(20, Number(st.reserve) || 7)) // rows at the bottom for the prompt
       const W = Number(context.renderer?.width) || 100
       const H = Number(context.renderer?.height) || 40
       return { width: W, height: Math.max(5, H - reserve) }
     }
-    // hranice chatu: scrollbox s konverzaciou v "session-pane" (bez promptu, sidebaru a terminalu)
+    // chat bounds: the conversation scrollbox in "session-pane" (without prompt, sidebar and terminal)
     let chatNode = null, chatSeen = 0
     const findChat = () => {
       const rootNode = context.renderer?.root
@@ -862,7 +879,7 @@ export default Plugin.define({
       return show
     }
 
-    // raz za minutu otlacok: lavy, o minutu pravy, dookola
+    // one imprint a minute: left, a minute later right, and so on
     const PRINT_EVERY_MS = 60000
     let nextPrintAt = Date.now() + PRINT_EVERY_MS
     let nextSide = "left"
@@ -870,12 +887,12 @@ export default Plugin.define({
     const showPrints = (side, holdMs) => {
       const sides = side === "both" ? ["left", "right"] : [side]
       const tpl = nextTpl
-      nextTpl = (nextTpl + 1) % PRINT_TEMPLATES.length // kazdy dalsi otlacok = dalsia sablona
+      nextTpl = (nextTpl + 1) % PRINT_TEMPLATES.length // every next imprint = next template
       for (const v of views) v.mxPrints(sides, holdMs, tpl)
       log(`print ${sides.join("+")} tpl=${tpl} views=${views.size}`)
     }
     const SCROLL_PAUSE_MS = 400
-    // PageUp / PageDown: len pocuvame (nic neblokujeme), natívne OpenCode bindingy ostavaju
+    // PageUp / PageDown: we only listen (nothing is blocked); native OpenCode bindings stay
     try {
       const onKey = (key) => {
         if (!enabled) return
@@ -884,12 +901,12 @@ export default Plugin.define({
         if (!up && !down) return
         for (const v of views) if (v.visible) v.mxScrollBy((up ? 1 : -1) * Math.max(3, v.height - 4))
       }
-      // prepend: OpenCode zastavi PageUp/PageDown vo vlastnom handleri, my ich musime vidiet skor (nic neblokujeme)
+      // prepend: OpenCode stops PageUp/PageDown in its own handler, so we must see them first (nothing is blocked)
       const ki = context.renderer.keyInput
       if (ki.prependListener) ki.prependListener("keypress", onKey); else ki.on("keypress", onKey)
       cleanups.push(() => ki.off("keypress", onKey))
     } catch (err) { log("keyInput failed: " + err) }
-    // profil (OPENCODE_MATRIX_PROF=1): cas celeho snimku OpenCode a cas nasho kreslenia
+    // profiling (OPENCODE_MATRIX_PROF=1): OpenCode frame time and our drawing time
     if (process.env.OPENCODE_MATRIX_PROF) {
       const R = context.renderer
       try { R.setGatherStats?.(true) } catch {}
@@ -911,7 +928,7 @@ export default Plugin.define({
         if (sid !== lastSession) { lastSession = sid; if (sid) seed(sid) }
         if (Date.now() >= nextPrintAt) { nextPrintAt = Date.now() + PRINT_EVERY_MS; showPrints(nextSide); nextSide = nextSide === "left" ? "right" : "left" }
         for (const v of views) {
-          // pocas scrollovania (a 400 ms po nom) dazd stoji -> scroll je plynuly
+          // while scrolling (and 400 ms after) the rain pauses -> smooth scrolling
           if (Date.now() - v._mxLastScroll < SCROLL_PAUSE_MS) continue
           v.mxStep(); v.requestRender()
           const sig = `${context.renderer?.width}x${context.renderer?.height} view@${v.x},${v.y} ${v.width}x${v.height}`
@@ -940,7 +957,7 @@ export default Plugin.define({
       }
     }
 
-    // /matrix <prikaz> [left|right] = jeden otlacok, <prikaz2> = oba naraz (prikazy su v regulernom vyraze nizsie)
+    // /matrix <command> [left|right] = one imprint, <command2> = both at once (commands are in the regex below)
     const printCommand = (a, totalMs) => {
       const m = /^(\x66oot|\x66eet|\x74apka|\u0165apka|\x74apky|\u0165apky)(?:\s+(\S+))?\s*$/.exec(a)
       if (!m) return false
@@ -955,7 +972,7 @@ export default Plugin.define({
       try { context.ui.toast.show({ message: `Matrix: ${side === "both" ? "left + right" : side}`, variant: "info" }) } catch {}
       return true
     }
-    // Ctrl+P menu: len "Matrix: On" a "Matrix: Off". /matrix [on|off|...] funguje pisane, ostatne podprikazy v menu nie su.
+    // Ctrl+P menu: only "Matrix: On" and "Matrix: Off". /matrix [on|off|...] works when typed; other subcommands are not in the menu.
     context.keymap.layer(() => ({
       mode: "global",
       commands: [{
@@ -985,7 +1002,7 @@ export default Plugin.define({
       }],
     }))
 
-    // ---- udalosti: premyslanie, odpoved, tooly ----
+    // ---- events: thinking, answer, tools ----
     const toolNames = new Map()
     const on = (type, fn) => {
       try { cleanups.push(context.data.on(type, (e) => { try { fn(e.data || {}) } catch (err) { log(`event ${type} error: ${err}`) } })) }
@@ -1006,9 +1023,9 @@ export default Plugin.define({
     })
     on("session.tool.success", (d) => push(d.sessionID, "tool", `+ ${toolNames.get(d.id) ?? "tool"} OK`))
     on("session.tool.failed", (d) => push(d.sessionID, "err", `! ${toolNames.get(d.id) ?? "tool"} FAILED`))
-    on("session.step.failed", (d) => push(d.sessionID, "err", "! krok zlyhal"))
+    on("session.step.failed", (d) => push(d.sessionID, "err", "! step failed"))
 
-    // ---- overlay cez cele okno (slot "app", absolutna pozicia, navrchu) ----
+    // ---- overlay over the whole window (slot "app", absolute position, on top) ----
     let mounted = 0
     try {
       cleanups.push(context.ui.slot({
@@ -1054,7 +1071,7 @@ export default Plugin.define({
         setTimeout(() => dumpTree("terminal"), 3000)
       }, 4000)
     }
-    // selftest: rovnaky prikaz ako /matrix <OPENCODE_MATRIX_CMD> (napr. "on")
+    // selftest: same as /matrix <OPENCODE_MATRIX_CMD> (e.g. "on")
     if (mode === "off" && !globalThis.__rfsMatrixSelftest) {
       globalThis.__rfsMatrixSelftest = true
       setTimeout(() => { toggle(false); log("SELFTEST off") }, 2500)
@@ -1064,7 +1081,7 @@ export default Plugin.define({
       setTimeout(() => {
         toggle(true)
         if (mode === "cmdT") { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
-        // dlhsie drzanie len pre screenshot (OPENCODE_MATRIX_HOLD ms)
+        // longer hold, only for screenshots (OPENCODE_MATRIX_HOLD ms)
         setTimeout(() => log(`SELFTEST cmd "${process.env.OPENCODE_MATRIX_CMD}" -> ${printCommand(String(process.env.OPENCODE_MATRIX_CMD ?? "").toLowerCase(), Number(process.env.OPENCODE_MATRIX_HOLD) || undefined)}`), 3000)
       }, 2500)
     }
@@ -1073,7 +1090,7 @@ export default Plugin.define({
       setTimeout(() => {
         toggle(true)
         if (mode.endsWith("T")) { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
-        setTimeout(() => showPrints(mode.startsWith("printL") ? "left" : mode.startsWith("printB") ? "both" : "right", 32000), 1500) // dlhsie len pre screenshot
+        setTimeout(() => showPrints(mode.startsWith("printL") ? "left" : mode.startsWith("printB") ? "both" : "right", 32000), 1500) // longer, only for screenshots
       }, 2500)
     }
     if ((mode === "on" || mode === "1" || mode === "termon") && !globalThis.__rfsMatrixSelftest) {
@@ -1086,7 +1103,7 @@ export default Plugin.define({
       }, 2500)
     }
 
-    log(`setup ok v6.2 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
+    log(`setup ok v1.0.4 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
     return () => { for (const c of cleanups) { try { c() } catch {} } log("cleanup") }
   },
 })

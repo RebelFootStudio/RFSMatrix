@@ -62,6 +62,8 @@ Restart OpenCode after installing. Then turn the mode on with `/matrix` or `Ctrl
 
 The on/off state is remembered across restarts and applies to every open OpenCode window.
 
+Theme switching uses OpenCode's `cli.json` in your OpenCode config folder. Turning Matrix mode on sets `theme.name` to `matrix-rain` (the plugin creates a minimal `cli.json` if there is none, and the installers create one with just `$schema` when it is missing). Turning it off restores your previous theme, or removes the theme name if you had none. All other settings in `cli.json` are kept. If `cli.json` is not valid JSON, the plugin leaves it unchanged and shows an error instead. A one-time copy of your original file is saved as `cli.json.matrix-backup`.
+
 State files (created at runtime, not part of this repo):
 
 - `~/.local/state/opencode/matrix-state.json` — on/off state (`XDG_STATE_HOME` is honored when set; on Windows this is `%USERPROFILE%\.local\state\opencode\`)
