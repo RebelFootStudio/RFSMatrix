@@ -15,7 +15,6 @@ The same files run on Windows x64, Windows ARM64, Linux, and macOS — the plugi
 - The right-hand panel, the terminal, and the prompt use the green theme **without rain**
 - Once a minute the rain draws a bare left or right foot imprint (they alternate), holds it for 3–7 seconds, then dissolves back into the rain
 - Toggle with `/matrix`, `/neo`, or `Ctrl+X` then `K`
-- Preview a foot imprint immediately with `/matrix feet`, `/matrix feet left`, or `/matrix feet right` (aliases: `/matrix tapky`)
 
 When Matrix mode is off, OpenCode looks and behaves exactly as usual. The model never sees the overlay; only the display changes.
 
@@ -56,8 +55,6 @@ Restart OpenCode after installing. Then turn the mode on with `/matrix` or `Ctrl
 | `/matrix on` / `/matrix off` | Force on or off |
 | `Ctrl+X` then `K` | Toggle |
 | `Ctrl+P` → “Matrix rezim: zapnut/vypnut” | Toggle from the command palette |
-| `/matrix feet` or `/matrix tapky` | Show a foot imprint now (alternates left/right) |
-| `/matrix feet left` / `/matrix feet right` | Show a specific imprint |
 
 The on/off state is remembered across restarts and applies to every open OpenCode window.
 

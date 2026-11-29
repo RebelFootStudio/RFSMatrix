@@ -41,7 +41,7 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           zip -r RFSMatrix-win-x64-arm64.zip \
-            plugin themes install.ps1 install.sh README.md README_SK.md LICENSE screenshots \
+            plugin themes install.ps1 install.sh README.md LICENSE screenshots \
             -x "*.b64"
 
       - name: Create GitHub release
@@ -58,6 +58,10 @@ jobs:
           Requires OpenCode v2.3+ (tested on 2.4.1). The overlay uses undocumented TUI layout names and may need an update if OpenCode changes its TUI.
           MD
           )
-          gh release create "$VERSION" RFSMatrix-win-x64-arm64.zip \
-            --title "RFSMatrix $VERSION" \
-            --notes "$NOTES"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" RFSMatrix-win-x64-arm64.zip --clobber
+          else
+            gh release create "$VERSION" RFSMatrix-win-x64-arm64.zip \
+              --title "RFSMatrix $VERSION" \
+              --notes "$NOTES"
+          fi
