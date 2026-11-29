@@ -282,60 +282,102 @@ function mdLines(body, width, kind, prefix, out) {
 
 // ---- tapka (otlacok bosej nohy) z dazda: tvar lavej nohy, prava je zrkadlo ----
 // u = vodorovne (v dlzkach nohy, palec lavej nohy je vpravo), v = 0 patka .. 1 spicka prstov
-const TOES = [[0.13, 0.865, 0.058, 0.08], [0.033, 0.9, 0.034, 0.055], [-0.04, 0.89, 0.03, 0.05], [-0.105, 0.86, 0.027, 0.045], [-0.163, 0.815, 0.024, 0.04]]
+// tvar podla skutocneho odtlacku (lava noha, palec vpravo = vnutorna strana; prava je zrkadlo)
+// u = vodorovne v dlzkach nohy, v = 0 patka .. 1 spicka palca; celkova dlzka ~2.6x sirka brusky
+// palec: velky ovalny vankusik; prsty 2-5: male okruhle vankusiky, postupne mensie a nizsie po oblucku
+const TOES = [[0.12, 0.793, 0.065, 0.085], [0.0, 0.75, 0.045, 0.045], [-0.09, 0.728, 0.04, 0.04], [-0.158, 0.68, 0.035, 0.035], [-0.2, 0.636, 0.03, 0.03]] // prsty tesne nad bruskou (len tenka medzera)
+const BALL_TILT = (12 * Math.PI) / 180 // bruska je sikma: vyssie na strane palca
 function inFoot(u, v) {
   const ell = (cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
   for (const [cx, cy, rx, ry] of TOES) if (ell(cx, cy, rx, ry)) return true
-  // vyrazna klenba: vnutorna strana stredu nohy je hlboko vykrojena (aj z patky a brusky)
-  if (v > 0.16 && v < 0.62) {
-    const t = (v - 0.16) / 0.46
-    const inner = 0.13 + 0.04 * t - 0.2 * Math.pow(Math.sin(Math.PI * t), 0.75)
+  // bruska: najsirsia cast, sikma elipsa
+  {
+    const du = u - 0.02, dv = v - 0.585
+    const x = du * Math.cos(BALL_TILT) + dv * Math.sin(BALL_TILT)
+    const y = -du * Math.sin(BALL_TILT) + dv * Math.cos(BALL_TILT)
+    if ((x / 0.195) ** 2 + (y / 0.1) ** 2 <= 1) return true
+  }
+  // hlboka klenba na vnutornej strane (strana palca) - vykroji aj kraj patky a brusky
+  if (v > 0.2 && v < 0.54) {
+    const t = (v - 0.2) / 0.34
+    const inner = 0.1 + 0.09 * t - 0.22 * Math.pow(Math.sin(Math.PI * t), 0.7)
     if (u > inner) return false
   }
-  if (ell(0, 0.14, 0.125, 0.14)) return true // patka
-  if (ell(0.03, 0.6, 0.185, 0.135)) return true // bruska pod prstami
-  if (v >= 0.12 && v <= 0.62) { // vonkajsi pas stredu nohy
-    const t = (v - 0.12) / 0.5
-    if (u >= -0.12 - 0.05 * t && u <= 0.11 + 0.05 * t) return true
+  if (ell(-0.01, 0.13, 0.12, 0.13)) return true // patka: oval ~62 % sirky brusky
+  // vonkajsi okraj: suvisly uzky pas od brusky k patke
+  if (v >= 0.13 && v <= 0.6) {
+    const t = (v - 0.13) / 0.47
+    const outer = -0.13 - 0.045 * t
+    if (u >= outer && u <= 0.1 + 0.09 * t) return true
   }
   return false
 }
 const FOOT_GLYPHS = "0123456789Z:=+*<>¦"
-function buildFoot(side, w, h, covered) {
-  // bunky terminalu su ~2x vyssie ako siroke -> dlzka nohy v stlpcoch = 2 x riadky
-  let rows = Math.round(h * 0.8)
-  rows = Math.min(rows, Math.floor((w * 0.9) / (0.45 * 2)))
-  if (rows < 8) return null
-  const cols = rows * 2
-  const halfW = Math.ceil(0.23 * cols)
+// sablony tvaru ťapky: funkcie (u, v) -> true ak je bod vnutri (lava noha); prava = zrkadlo
+const FOOT_TEMPLATES = [inFoot]
+// tvar ťapky v bunkach pre dany pocet riadkov (bunky su ~2x vyssie ako siroke -> stlpce = 2 x riadky)
+function footShape(side, rows, tpl) {
+  const fn = FOOT_TEMPLATES[tpl % FOOT_TEMPLATES.length]
+  const VTOP = 0.885 // vrch palca -> cela vyska riadkov je noha (bez prazdnych riadkov)
+  const cols = (rows * 2) / VTOP
+  const halfW = Math.ceil(0.26 * cols)
   const mirror = side === "right" ? -1 : 1
-  const shape = new Set()
+  const cells = []
+  let minC = Infinity, maxC = -Infinity
   for (let r = 0; r < rows; r++) {
-    const v = (rows - r - 0.5) / rows
-    for (let c = -halfW; c <= halfW; c++) if (inFoot((mirror * (c + 0.5)) / cols, v)) shape.add(r * 4096 + (c + halfW))
+    const v = ((rows - r - 0.5) / rows) * VTOP
+    for (let c = -halfW; c <= halfW; c++) if (fn((mirror * (c + 0.5)) / cols, v)) { cells.push([r, c]); if (c < minC) minC = c; if (c > maxC) maxC = c }
   }
-  // umiestnenie: tam, kde ju najmenej zakryva text (aby bola vidiet cela)
-  let best = null
-  const spanW = 2 * halfW + 1
-  for (let top = 0; top <= h - rows; top++) {
-    for (let left = 1; left <= w - spanW - 1; left += 2) {
-      let score = 0
-      for (const k of shape) if (!covered(top + Math.floor(k / 4096), left + (k % 4096))) score++
-      score -= Math.abs(left + halfW - w / 2) * 0.5 + Math.random() * 3 // radsej blizsie stredu
-      if (!best || score > best.score) best = { score, top, left }
+  // posun, aby najlavejsia bunka bola v stlpci 0
+  return { rows, width: maxC - minC + 1, cells: cells.map(([r, c]) => [r, c - minC]) }
+}
+// ťapky (jedna alebo par vedla seba) velke: ~80-90 % vysky chatu, nikdy menej ako 1/3,
+// vzdy cele vnutri okna chatu, na nahodnej vodorovnej pozicii
+function buildFeet(sides, w, h, covered, scale, tpl) {
+  const GAP = 3
+  const minRows = Math.max(6, Math.ceil(h / 3))
+  let rows = Math.min(h - 1, Math.round(h * scale))
+  let shapes
+  for (;;) {
+    shapes = sides.map((sd) => footShape(sd, rows, tpl))
+    const total = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
+    if (total <= w - 2) break
+    if (rows > minRows) rows = Math.max(minRows, Math.floor(rows * 0.92))
+    else if (rows > 6) rows-- // ani 1/3 sa nezmesti na sirku: radsej mensia, ale cela viditelna
+    else return null
+  }
+  const blockW = shapes.reduce((a, sh) => a + sh.width, 0) + GAP * (shapes.length - 1)
+  const cands = []
+  let best = 0
+  for (let top = 0; top <= h - rows - 1; top++) {
+    for (let left = 1; left <= w - blockW - 1; left++) {
+      let free = 0, n = 0, x = left
+      for (const sh of shapes) { for (const [r, c] of sh.cells) { n++; if (!covered(top + r, x + c)) free++ } x += sh.width + GAP }
+      const score = free / Math.max(1, n)
+      cands.push({ top, left, score })
+      if (score > best) best = score
     }
   }
-  if (!best) return null
-  const cells = new Map()
-  for (const k of shape) {
-    const r = best.top + Math.floor(k / 4096), c = best.left + (k % 4096)
-    cells.set(r * 4096 + c, { r, c, n: Math.random(), y: Math.floor(k / 4096) / rows, edge: false, g: FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] })
+  if (!cands.length) return null
+  // nahodne miesto; mierne uprednostni miesta, kde je menej textu
+  const good = cands.filter((c) => c.score >= best - 0.3)
+  const pick = good[rnd(good.length)]
+  const out = []
+  let x = pick.left
+  for (const sh of shapes) {
+    const cells = new Map()
+    for (const [r0, c0] of sh.cells) {
+      const r = pick.top + r0, c = x + c0
+      cells.set(r * 4096 + c, { r, c, n: Math.random(), y: r0 / rows, edge: false, g: FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] })
+    }
+    for (const cell of cells.values()) {
+      const { r, c } = cell
+      cell.edge = !cells.has((r - 1) * 4096 + c) || !cells.has((r + 1) * 4096 + c) || !cells.has(r * 4096 + c - 1) || !cells.has(r * 4096 + c + 1)
+    }
+    out.push(cells)
+    x += sh.width + GAP
   }
-  for (const cell of cells.values()) {
-    const { r, c } = cell
-    cell.edge = !cells.has((r - 1) * 4096 + c) || !cells.has((r + 1) * 4096 + c) || !cells.has(r * 4096 + c - 1) || !cells.has(r * 4096 + c + 1)
-  }
-  return cells
+  return out
 }
 
 // ---- Matrix renderable: kresli priamo do bufferu (lacne, bez Solid uzlov) ----
@@ -347,6 +389,25 @@ class MatrixRain extends Renderable {
     this._mxH = 0
     this._mxDrops = []
     this._mxChars = []
+    this._mxScroll = 0 // kolko riadkov sme odscrollovali hore od najnovsieho
+    this._mxMaxScroll = 0
+    this._mxLastScroll = 0
+    this._mxProf = { n: 0, ms: 0, max: 0 }
+  }
+  // koliesko mysi: overlay je navrchu, takze scroll dostane on -> scrollujeme vlastny vypis
+  mxScrollBy(n) {
+    const next = Math.max(0, Math.min(this._mxMaxScroll, this._mxScroll + n))
+    this._mxLastScroll = Date.now()
+    if (next !== this._mxScroll) { this._mxScroll = next; this.requestRender() }
+  }
+  onMouseEvent(event) {
+    if (event.type !== "scroll" || !event.scroll) return
+    if (typeof globalThis.__mxWheel === "number") globalThis.__mxWheel++
+    const d = event.scroll.direction
+    const n = 3 * Math.max(1, Math.round(Math.abs(event.scroll.delta ?? 1)))
+    if (d === "up") this.mxScrollBy(n)
+    else if (d === "down") this.mxScrollBy(-n)
+    event.stopPropagation()
   }
   _mxLayout(w, h) {
     if (w === this._mxW && h === this._mxH) return
@@ -368,20 +429,31 @@ class MatrixRain extends Renderable {
       for (let k = 0; k < 2; k++) col[rnd(h)] = glyph()
     }
   }
-  mxFeet(side, totalMs) {
+  // sides = ["left"] / ["right"] / ["left","right"] (par vedla seba), tpl = cislo sablony
+  mxFeet(sides, totalMs, tpl) {
     // celkovo 3-7 s (nahodne): ~1 s objavenie, drzanie, ~1.2 s rozpad spat do dazda
     const total = totalMs ?? 3000 + Math.random() * 4000
-    this._mxFoot = { side, start: Date.now(), hold: Math.max(600, total - 2200), cells: null }
+    const group = { sides, scale: 0.8 + Math.random() * 0.1, tpl: tpl ?? 0, w: 0, h: 0, cells: null }
+    // nova ťapka nahradi predoslu (aby sa velke ťapky neprekryvali)
+    this._mxFeetList = [{ group, start: Date.now(), hold: Math.max(600, total - 2200) }]
   }
-  _mxFootState(covered) {
-    const f = this._mxFoot
-    if (!f) return null
-    const t = (Date.now() - f.start) / 1000
-    const reveal = 1.0, hold = f.hold / 1000, dissolve = 1.2
-    if (t > reveal + hold + dissolve) { this._mxFoot = null; return null }
-    if (!f.cells || f.w !== this._mxW || f.h !== this._mxH) { f.w = this._mxW; f.h = this._mxH; f.cells = buildFoot(f.side, f.w, f.h, covered) }
-    if (!f.cells) { this._mxFoot = null; return null }
-    return { f, t, reveal, hold, dissolve }
+  _mxFootStates(covered) {
+    const out = []
+    const reveal = 1.0, dissolve = 1.2
+    for (const f of this._mxFeetList ?? []) {
+      const t = (Date.now() - f.start) / 1000
+      const hold = f.hold / 1000
+      if (t > reveal + hold + dissolve) { f.done = true; continue }
+      const g = f.group
+      if (!g.cells || g.w !== this._mxW || g.h !== this._mxH) {
+        g.w = this._mxW; g.h = this._mxH
+        g.cells = buildFeet(g.sides, g.w, g.h, covered, g.scale, g.tpl)
+      }
+      if (!g.cells) { f.done = true; continue }
+      for (const cells of g.cells) out.push({ f: { cells }, t, reveal, hold, dissolve })
+    }
+    this._mxFeetList = (this._mxFeetList ?? []).filter((f) => !f.done)
+    return out
   }
   renderSelf(buffer) {
     const w = this.width, h = this.height, x0 = this.x, y0 = this.y
@@ -389,7 +461,8 @@ class MatrixRain extends Renderable {
     this._mxLayout(w, h)
     buffer.fillRect(x0, y0, w, h, C.bg)
     // vypis ide normalne riadok za riadkom, najnovsi dole; dazd je okolo a nad nim
-    const lines = this._mxFeed(Math.max(10, w - 2), Math.max(0, h - 2))
+    const t0 = performance.now()
+    const lines = this._mxFeed(Math.max(10, w - 2), Math.max(0, h - 2), this)
     const textAt = new Map()
     const top = h - lines.length
     for (let i = 0; i < lines.length; i++) if (lines[i]) textAt.set(top + i, lines[i])
@@ -399,9 +472,9 @@ class MatrixRain extends Renderable {
       if (t.kind === "code" || t.kind === "add" || t.kind === "del" || t.kind === "ctx") return true
       return x <= t.text.length + 1
     }
-    const fs_ = this._mxFootState(covered)
+    const feet = this._mxFootStates(covered)
     let dim = 0
-    if (fs_) { const { t, reveal, hold, dissolve } = fs_; dim = t < reveal ? t / reveal : t < reveal + hold ? 1 : 1 - (t - reveal - hold) / dissolve }
+    for (const { t, reveal, hold, dissolve } of feet) dim = Math.max(dim, t < reveal ? t / reveal : t < reveal + hold ? 1 : 1 - (t - reveal - hold) / dissolve)
     const DIM = new Map([[C.head, C.l2], [C.l3, C.l1], [C.l2, C.l1], [C.l1, C.l0], [C.l0, C.l0]])
     for (let x = 0; x < w; x++) {
       const d = this._mxDrops[x]
@@ -416,25 +489,12 @@ class MatrixRain extends Renderable {
       }
     }
     // tapka: dazd ju "vykresli" zhora nadol, chvilu drzi a potom sa rozsype spat do dazda
-    if (fs_) {
-      const { f, t, reveal, hold, dissolve } = fs_
-      const fade = t > reveal + hold ? (t - reveal - hold) / dissolve : 0
-      for (const cell of f.cells.values()) {
-        if (covered(cell.r, cell.c)) continue
-        if (t < reveal && cell.y * 0.75 + cell.n * 0.25 > t / reveal) continue
-        if (fade > 0 && cell.n < fade) continue
-        if (Math.random() < 0.04) cell.g = FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] // jemne blikanie
-        const ch = cell.g
-        const fg = cell.edge ? (fade > 0.5 ? C.l3 : C.head) : fade > 0.5 ? C.l2 : C.l3
-        buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0)
-      }
-    }
     for (const [r, item] of textAt) {
       if (item.kind === "code") {
         // kod v standardnych farbach OpenCode
         buffer.fillRect(x0, y0 + r, w, 1, CODE.bg)
         let x = x0 + 2
-        for (const seg of highlight(item.text, item.lang)) {
+        for (const seg of (item._hl ??= highlight(item.text, item.lang))) {
           if (x >= x0 + w) break
           buffer.drawText(seg.text.slice(0, x0 + w - x), x, y0 + r, seg.fg, CODE.bg)
           x += seg.text.length
@@ -464,6 +524,25 @@ class MatrixRain extends Renderable {
         x += sg.text.length
       }
     }
+    // tapky: len do buniek dazda, text a kod ostavaju nedotknute (miesto sa vybera tam, kde je najmenej textu)
+    for (const { f, t, reveal, hold, dissolve } of feet) {
+      const fade = t > reveal + hold ? (t - reveal - hold) / dissolve : 0
+      for (const cell of f.cells.values()) {
+        if (covered(cell.r, cell.c)) continue // nikdy cez text ani bloky kodu - len do buniek dazda
+        if (t < reveal && cell.y * 0.75 + cell.n * 0.25 > t / reveal) continue
+        if (fade > 0 && cell.n < fade) continue
+        if (Math.random() < 0.04) cell.g = FOOT_GLYPHS[rnd(FOOT_GLYPHS.length)] // jemne blikanie
+        const ch = cell.g
+        const fg = cell.edge ? (fade > 0.5 ? C.l3 : C.head) : fade > 0.5 ? C.l2 : C.l3
+        buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0) // bez farby pozadia (styl v1.0.0)
+      }
+    }
+    if (this._mxScroll > 0) { // ukazovatel, ze nie sme dole
+      const tag = ` ↓ ${this._mxScroll} riadkov nizsie · PgDn `
+      buffer.drawText(tag, x0 + Math.max(0, w - tag.length - 1), y0 + h - 1, C.bg, C.text, BOLD)
+    }
+    const dt = performance.now() - t0
+    this._mxProf.n++; this._mxProf.ms += dt; if (dt > this._mxProf.max) this._mxProf.max = dt
   }
 }
 
@@ -474,6 +553,9 @@ export default Plugin.define({
     let enabled = readState().enabled === true
     const views = new Set()
     const feeds = new Map() // rootSessionID -> [{kind, text}]
+    const fver = new Map() // rootSessionID -> verzia feedu (zmena = treba prepocitat riadky)
+    const bump = (sid) => fver.set(sid, (fver.get(sid) ?? 0) + 1)
+    const MAX_SEED_MSGS = 200, MAX_ENTRIES = 600
     let lastSession
 
     const root = (id) => { try { return context.data.session.root(id) || id } catch { return id } }
@@ -483,7 +565,7 @@ export default Plugin.define({
       const list = []
       try {
         const msgs = context.data.session.message.list(sid) ?? []
-        for (const m of msgs.slice(-12)) {
+        for (const m of msgs.slice(-MAX_SEED_MSGS)) {
           if (m?.type !== "assistant" || !Array.isArray(m.content)) continue
           for (const p of m.content) {
             if (p.type === "reasoning" && p.text) list.push({ kind: "think", text: "≋ " + p.text })
@@ -497,13 +579,15 @@ export default Plugin.define({
         }
       } catch (err) { log("seed error " + err) }
       if (!list.length) list.push({ kind: "text", text: "» Wake up, Neo... The Matrix has you. Follow the white rabbit." })
-      feeds.set(sid, list.slice(-60))
+      feeds.set(sid, list.slice(-MAX_ENTRIES))
+      bump(sid)
     }
     const feedOf = (sid) => { if (!feeds.has(sid)) seed(sid); return feeds.get(sid) }
     const push = (sid, kind, text) => {
       const f = feedOf(root(sid))
       f.push({ kind, text })
-      while (f.length > 80) f.shift()
+      while (f.length > MAX_ENTRIES) f.shift()
+      bump(root(sid))
       return f[f.length - 1]
     }
     const live = new Map() // "sid:type" -> entry ktoru dopisujeme
@@ -511,23 +595,44 @@ export default Plugin.define({
       const key = root(sid) + ":" + kind
       let e = live.get(key)
       if (!e) { e = push(sid, kind, prefix); live.set(key, e) }
-      e.text = (e.text + delta).slice(-4000)
+      e.text = (e.text + delta).slice(-20000)
+      bump(root(sid))
     }
 
     // riadky pre citatelne riadky: zalomene na sirku, najnovsie na konci
-    const linesFor = (width, count) => {
+    // vsetky riadky feedu zalomene na sirku (cache podla verzie feedu a sirky), najnovsie na konci
+    let flat = { sid: null, width: 0, ver: -1, lines: [] }
+    const flatFor = (sid, width) => {
+      const f = feedOf(sid)
+      const ver = fver.get(sid) ?? 0
+      if (flat.sid === sid && flat.width === width && flat.ver === ver) return flat.lines
+      const lines = []
+      for (const e of f) {
+        const el = entryLines(e, width) // kazdy zaznam ma vlastnu cache, prepocita sa len zmeneny
+        if (!el.length) continue
+        if (lines.length) lines.push(null) // prazdny riadok medzi blokmi (je v nom dazd)
+        for (const l of el) lines.push(l)
+      }
+      flat = { sid, width, ver, lines }
+      return lines
+    }
+    // len viditelne okno riadkov (podla scrollu), nic viac sa nekresli
+    const linesFor = (width, count, view) => {
       const sid = currentSession()
       if (!sid || count <= 0) return []
-      const out = []
-      const f = feedOf(sid)
-      for (let i = f.length - 1; i >= 0 && out.length < count; i--) {
-        const wrapped = entryLines(f[i], width)
-        if (!wrapped.length) continue
-        if (out.length) out.unshift(null) // prazdny riadok medzi blokmi (je v nom dazd)
-        for (let j = wrapped.length - 1; j >= 0 && out.length < count; j--) out.unshift(wrapped[j])
+      const all = flatFor(sid, width)
+      const total = all.length
+      if (view) {
+        // ked pride novy text a user je odscrollovany hore, drzime mu poziciu
+        if (view._mxSid === sid && view._mxWidth === width && view._mxScroll > 0 && total > view._mxTotal) view._mxScroll += total - view._mxTotal
+        if (view._mxSid !== sid) view._mxScroll = 0
+        view._mxSid = sid; view._mxWidth = width; view._mxTotal = total
+        view._mxMaxScroll = Math.max(0, total - count)
+        if (view._mxScroll > view._mxMaxScroll) view._mxScroll = view._mxMaxScroll
       }
-      while (out.length > count) out.shift()
-      return out
+      const off = view?._mxScroll ?? 0
+      const end = total - off
+      return all.slice(Math.max(0, end - count), end)
     }
 
     const sizeOf = () => {
@@ -589,9 +694,43 @@ export default Plugin.define({
     const FEET_EVERY_MS = 60000
     let nextFeetAt = Date.now() + FEET_EVERY_MS
     let nextSide = "left"
+    let nextTpl = 0
     const showFeet = (side, holdMs) => {
-      for (const v of views) v.mxFeet(side, holdMs)
-      log(`feet ${side} views=${views.size}`)
+      const sides = side === "both" ? ["left", "right"] : [side]
+      const tpl = nextTpl
+      nextTpl = (nextTpl + 1) % FOOT_TEMPLATES.length // kazda dalsia ťapka = dalsia sablona
+      for (const v of views) v.mxFeet(sides, holdMs, tpl)
+      log(`feet ${sides.join("+")} tpl=${tpl} views=${views.size}`)
+    }
+    const SCROLL_PAUSE_MS = 400
+    // PageUp / PageDown: len pocuvame (nic neblokujeme), natívne OpenCode bindingy ostavaju
+    try {
+      const onKey = (key) => {
+        if (!enabled) return
+        const name = key?.name
+        const up = name === "pageup" || name === "kppageup", down = name === "pagedown" || name === "kppagedown"
+        if (!up && !down) return
+        for (const v of views) if (v.visible) v.mxScrollBy((up ? 1 : -1) * Math.max(3, v.height - 4))
+      }
+      // prepend: OpenCode zastavi PageUp/PageDown vo vlastnom handleri, my ich musime vidiet skor (nic neblokujeme)
+      const ki = context.renderer.keyInput
+      if (ki.prependListener) ki.prependListener("keypress", onKey); else ki.on("keypress", onKey)
+      cleanups.push(() => ki.off("keypress", onKey))
+    } catch (err) { log("keyInput failed: " + err) }
+    // profil (OPENCODE_MATRIX_PROF=1): cas celeho snimku OpenCode a cas nasho kreslenia
+    if (process.env.OPENCODE_MATRIX_PROF) {
+      const R = context.renderer
+      try { R.setGatherStats?.(true) } catch {}
+      globalThis.__mxWheel = 0
+      const pt = setInterval(() => {
+        let st = {}
+        try { st = R.getStats?.() ?? {} ; R.resetStats?.() } catch {}
+        let mine = ""
+        for (const v of views) { const p = v._mxProf; if (p) { mine += ` overlay n=${p.n} avg=${(p.ms / Math.max(1, p.n)).toFixed(2)}ms max=${p.max.toFixed(1)}ms scroll=${v._mxScroll}/${v._mxMaxScroll} lines=${v._mxTotal}`; v._mxProf = { n: 0, ms: 0, max: 0 } } }
+        log(`PROF(v6.1) frames=${st.frameTimes?.length ?? "?"}/3s fps=${st.fps} avgFrame=${(st.averageFrameTime ?? 0).toFixed(2)}ms maxFrame=${(st.maxFrameTime ?? 0).toFixed(1)}ms wheelToOverlay=${globalThis.__mxWheel}${mine}`)
+        globalThis.__mxWheel = 0
+      }, 3000)
+      cleanups.push(() => clearInterval(pt))
     }
     const timer = setInterval(() => {
       try {
@@ -600,6 +739,8 @@ export default Plugin.define({
         if (sid !== lastSession) { lastSession = sid; if (sid) seed(sid) }
         if (Date.now() >= nextFeetAt) { nextFeetAt = Date.now() + FEET_EVERY_MS; showFeet(nextSide); nextSide = nextSide === "left" ? "right" : "left" }
         for (const v of views) {
+          // pocas scrollovania (a 400 ms po nom) dazd stoji -> scroll je plynuly
+          if (Date.now() - v._mxLastScroll < SCROLL_PAUSE_MS) continue
           v.mxStep(); v.requestRender()
           const sig = `${context.renderer?.width}x${context.renderer?.height} view@${v.x},${v.y} ${v.width}x${v.height}`
           if (sig !== v._mxSig) { v._mxSig = sig; log("chat " + sig) }
@@ -627,9 +768,36 @@ export default Plugin.define({
       }
     }
 
+    // /matrix foot [left|right] = jedna tapka, /matrix feet = obe naraz (alias tapka / tapky)
+    const footCommand = (a, totalMs) => {
+      const m = /^(foot|feet|tapka|ťapka|tapky|ťapky)(?:\s+(\S+))?\s*$/.exec(a)
+      if (!m) return false
+      const both = /^(feet|tapky|ťapky)$/.test(m[1]) && !m[2]
+      let side
+      if (both) side = "both"
+      else if (m[2] && /^(r|right|prava|pravá|p)$/.test(m[2])) side = "right"
+      else if (m[2] && /^(l|left|lava|ľavá|lavá)$/.test(m[2])) side = "left"
+      else { side = nextSide; nextSide = side === "left" ? "right" : "left" }
+      if (!enabled) toggle(true)
+      showFeet(side, totalMs)
+      try { context.ui.toast.show({ message: `Matrix: ${side === "both" ? "left + right foot" : side + " foot"}`, variant: "info" }) } catch {}
+      return true
+    }
     context.keymap.layer(() => ({
       mode: "global",
       commands: [{
+        id: "rfs.matrix.foot",
+        title: "Matrix: foot imprint (one, alternating)",
+        group: "Matrix",
+        palette: true,
+        run: () => footCommand("foot"),
+      }, {
+        id: "rfs.matrix.feet",
+        title: "Matrix: feet imprint (left + right)",
+        group: "Matrix",
+        palette: true,
+        run: () => footCommand("feet"),
+      }, {
         id: "rfs.matrix.toggle",
         title: "Matrix rezim: zapnut/vypnut",
         group: "Matrix",
@@ -638,15 +806,7 @@ export default Plugin.define({
         slash: { name: "matrix", aliases: ["neo"], arguments: true },
         run: (input) => {
           const a = String(input ?? "").trim().toLowerCase()
-          const fm = /^(feet|foot|tapky|ťapky|tapka|ťapka)\b\s*(\S*)/.exec(a)
-          if (fm) {
-            const side = /^(r|right|prava|pravá|p)/.test(fm[2]) ? "right" : /^(l|left|lava|ľavá|lavá)/.test(fm[2]) ? "left" : nextSide
-            if (!fm[2]) nextSide = side === "left" ? "right" : "left"
-            if (!enabled) toggle(true)
-            showFeet(side)
-            try { context.ui.toast.show({ message: `Matrix: ${side === "left" ? "lava" : "prava"} tapka`, variant: "info" }) } catch {}
-            return
-          }
+          if (footCommand(a)) return
           toggle(a === "on" || a === "zapni" ? true : a === "off" || a === "vypni" ? false : undefined)
         },
       }],
@@ -669,7 +829,7 @@ export default Plugin.define({
       const name = toolNames.get(d.id) ?? "tool"
       push(d.sessionID, "tool", `> ${name} ${summarize(d.input)}`)
       const ce = codeEntryFor(name, d.input)
-      if (ce) { const f = feedOf(root(d.sessionID)); f.push(ce); while (f.length > 80) f.shift() }
+      if (ce) { const f = feedOf(root(d.sessionID)); f.push(ce); while (f.length > MAX_ENTRIES) f.shift(); bump(root(d.sessionID)) }
     })
     on("session.tool.success", (d) => push(d.sessionID, "tool", `+ ${toolNames.get(d.id) ?? "tool"} OK`))
     on("session.tool.failed", (d) => push(d.sessionID, "err", `! ${toolNames.get(d.id) ?? "tool"} FAILED`))
@@ -721,12 +881,26 @@ export default Plugin.define({
         setTimeout(() => dumpTree("terminal"), 3000)
       }, 4000)
     }
-    if (/^feet[LR]T?$/.test(mode ?? "") && !globalThis.__rfsMatrixSelftest) {
+    // selftest: rovnaky prikaz ako /matrix <OPENCODE_MATRIX_CMD> (napr. "foot left", "feet")
+    if (mode === "off" && !globalThis.__rfsMatrixSelftest) {
+      globalThis.__rfsMatrixSelftest = true
+      setTimeout(() => { toggle(false); log("SELFTEST off") }, 2500)
+    }
+    if ((mode === "cmd" || mode === "cmdT") && !globalThis.__rfsMatrixSelftest) {
+      globalThis.__rfsMatrixSelftest = true
+      setTimeout(() => {
+        toggle(true)
+        if (mode === "cmdT") { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
+        // dlhsie drzanie len pre screenshot (OPENCODE_MATRIX_HOLD ms)
+        setTimeout(() => log(`SELFTEST cmd "${process.env.OPENCODE_MATRIX_CMD}" -> ${footCommand(String(process.env.OPENCODE_MATRIX_CMD ?? "").toLowerCase(), Number(process.env.OPENCODE_MATRIX_HOLD) || undefined)}`), 3000)
+      }, 2500)
+    }
+    if (/^feet[LRB]T?$/.test(mode ?? "") && !globalThis.__rfsMatrixSelftest) {
       globalThis.__rfsMatrixSelftest = true
       setTimeout(() => {
         toggle(true)
         if (mode.endsWith("T")) { try { context.keymap.dispatch("terminal.toggle") } catch (e) { log("dispatch err " + e) } }
-        setTimeout(() => showFeet(mode.startsWith("feetL") ? "left" : "right", 32000), 1500) // dlhsie len pre screenshot
+        setTimeout(() => showFeet(mode.startsWith("feetL") ? "left" : mode.startsWith("feetB") ? "both" : "right", 32000), 1500) // dlhsie len pre screenshot
       }, 2500)
     }
     if ((mode === "on" || mode === "1" || mode === "termon") && !globalThis.__rfsMatrixSelftest) {
@@ -739,7 +913,7 @@ export default Plugin.define({
       }, 2500)
     }
 
-    log(`setup ok v6 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
+    log(`setup ok v6.1 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
     return () => { for (const c of cleanups) { try { c() } catch {} } log("cleanup") }
   },
 })

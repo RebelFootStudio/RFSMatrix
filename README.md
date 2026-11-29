@@ -13,7 +13,8 @@ The same files run on Windows x64, Windows ARM64, Linux, and macOS — the plugi
 - Code blocks, `write` contents, and `edit`/patch diffs use **standard OpenCode syntax colors on black**
 - Long messages keep OpenCode formatting: headings, lists, paragraphs, and indented wrapping
 - The right-hand panel, the terminal, and the prompt use the green theme **without rain**
-- Once a minute the rain draws a bare left or right foot imprint (they alternate), holds it for 3–7 seconds, then dissolves back into the rain
+- Once a minute the rain draws a large bare left or right foot imprint (they alternate; about 80–90% of the chat height) at a random spot inside the chat area — never clipped by the window edge, the side panel, or the terminal, and drawn only into the rain cells, never over text or code blocks — holds it for 3–7 seconds, then dissolves back into the rain
+- Smooth scrolling through long conversations with the mouse wheel and `PageUp` / `PageDown` while the rain is on (the rain pauses briefly while you scroll)
 - Toggle with `/matrix`, `/neo`, or `Ctrl+X` then `K`
 
 When Matrix mode is off, OpenCode looks and behaves exactly as usual. The model never sees the overlay; only the display changes.
@@ -55,6 +56,11 @@ Restart OpenCode after installing. Then turn the mode on with `/matrix` or `Ctrl
 | `/matrix on` / `/matrix off` | Force on or off |
 | `Ctrl+X` then `K` | Toggle |
 | `Ctrl+P` → “Matrix rezim: zapnut/vypnut” | Toggle from the command palette |
+| `/matrix foot` | Show one foot imprint now (alternates left/right) |
+| `/matrix foot left` / `/matrix foot right` | Show the left or right foot imprint now |
+| `/matrix feet` (alias `/matrix tapky`) | Show the left and right imprints at the same time |
+| `Ctrl+P` → “Matrix: foot imprint” / “Matrix: feet imprint” | Same from the command palette |
+| Mouse wheel, `PageUp` / `PageDown` | Scroll the chat while the rain is on |
 
 The on/off state is remembered across restarts and applies to every open OpenCode window.
 
@@ -66,10 +72,6 @@ State files (created at runtime, not part of this repo):
 ## Uninstall
 
 `/matrix off`, then delete the `plugins/matrix` directory under your OpenCode config folder.
-
-## Screenshots
-
-![Left foot imprint in the Matrix rain](screenshots/matrix-feet-left.png)
 
 ## License
 
