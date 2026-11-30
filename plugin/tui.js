@@ -24,6 +24,10 @@ const FPS = 12
 const GLYPHS = "ｦｧｨｩｪｫｬｭｮｯｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789"
 const rnd = (n) => Math.floor(Math.random() * n)
 const glyph = () => GLYPHS[rnd(GLYPHS.length)]
+// terminal cells a string takes (wide glyphs = 2); Bun.stringWidth when available
+const cellWidth = (s) => { try { if (typeof globalThis.Bun?.stringWidth === "function") return globalThis.Bun.stringWidth(s) } catch {} return s.length }
+// text of a user prompt in the shapes OpenCode uses (message.text, inbox item payload.text / prompt.text)
+const userText = (x) => { const t = x?.text ?? x?.payload?.text ?? x?.prompt?.text; return typeof t === "string" ? t.trim() : "" }
 const C = {
   bg: RGBA.fromHex("#000000"),
   head: RGBA.fromHex("#d8ffe0"),
@@ -43,6 +47,7 @@ const STYLE = {
   text: { fg: C.answer, attr: BOLD },
   tool: { fg: C.tool, attr: 0 },
   err: { fg: C.err, attr: BOLD },
+  user: { fg: C.head, attr: BOLD }, // your own prompts (›)
 }
 
 function log(msg) {
@@ -211,7 +216,7 @@ function entryLines(e, width) {
     const re = /(?:^|\n)[ \t]*```([\w#+.-]*)[^\n]*\n([\s\S]*?)(?:\n[ \t]*```[^\n]*|$)/g
     let last = 0, m, prefix = ""
     let src = e.text
-    if (/^(» |≋ )/.test(src)) { prefix = src.slice(0, 2); src = src.slice(2) }
+    if (/^(» |≋ |› )/.test(src)) { prefix = src.slice(0, 2); src = src.slice(2) }
     const prose = (t) => { const before = out.length; mdLines(t, width, e.kind, prefix, out); if (out.length > before) prefix = prefix.replace(/\S/g, " ") }
     while ((m = re.exec(src))) {
       prose(src.slice(last, m.index))
@@ -551,6 +556,9 @@ function printStreams(list, w, h) {
   })
   return out
 }
+// ---- container for the overlay: OpenTUI limits a selection to the parent of the renderable it starts on,
+// so text hidden under the overlay is never mixed into a copy ----
+class MatrixHost extends Renderable {}
 // ---- Matrix renderable: draws straight into the buffer (cheap, no Solid nodes) ----
 class MatrixRain extends Renderable {
   constructor(ctx, options, feed) {
@@ -564,6 +572,46 @@ class MatrixRain extends Renderable {
     this._mxMaxScroll = 0
     this._mxLastScroll = 0
     this._mxProf = { n: 0, ms: 0, max: 0 }
+    this._mxRows = new Map() // row -> { x, text } of the readable text drawn in the last frame (for selection and copy)
+    this._mxSel = null // { sy, sx, ey, ex } in local cells, reading order
+    this.selectable = true // the overlay sits on top, so it must provide selection of the text it draws
+  }
+  // ---- text selection: the mouse lands on the overlay, so select and copy the text drawn here ----
+  shouldStartSelection(x, y) {
+    const lx = x - this.x, ly = y - this.y
+    return this.visible && lx >= 0 && ly >= 0 && lx < this.width && ly < this.height
+  }
+  onSelectionChanged(selection) {
+    if (!selection || selection.isActive === false) { if (this._mxSel) { this._mxSel = null; this.requestRender() } return false }
+    let a = { x: selection.anchor.x - this.x, y: selection.anchor.y - this.y }
+    let f = { x: selection.focus.x - this.x, y: selection.focus.y - this.y }
+    if (f.y < a.y || (f.y === a.y && f.x < a.x)) [a, f] = [f, a]
+    if (selection.behavior === "line") { a.x = 0; f.x = Number.MAX_SAFE_INTEGER }
+    else if (selection.behavior === "word") {
+      const ra = this._mxRows.get(a.y), rf = this._mxRows.get(f.y)
+      if (ra) { const i = a.x - ra.x; let k = Math.max(0, Math.min(i, ra.text.length)); while (k > 0 && /\S/.test(ra.text[k - 1])) k--; a.x = ra.x + k }
+      if (rf) { const i = f.x - rf.x; let k = Math.max(0, i); while (k < rf.text.length - 1 && /\S/.test(rf.text[k + 1])) k++; f.x = rf.x + k }
+    }
+    this._mxSel = { sy: a.y, sx: a.x, ey: f.y, ex: f.x }
+    this.requestRender()
+    return this.mxSelectedText().length > 0
+  }
+  hasSelection() { return !!this._mxSel && this.mxSelectedText().length > 0 }
+  getSelectedText() { return this.mxSelectedText() }
+  mxSelectedText() {
+    const s = this._mxSel
+    if (!s) return ""
+    const out = []
+    for (let r = Math.max(0, s.sy); r <= Math.min(this.height - 1, s.ey); r++) {
+      const row = this._mxRows.get(r)
+      if (!row) { if (r > s.sy && r < s.ey) out.push(""); continue }
+      const from = r === s.sy ? Math.max(0, s.sx - row.x) : 0
+      const to = r === s.ey ? s.ex - row.x + 1 : row.text.length
+      const part = row.text.slice(from, Math.max(from, to)).replace(/\s+$/, "")
+      if (part || (r > s.sy && r < s.ey)) out.push(part)
+    }
+    while (out.length && out[out.length - 1] === "") out.pop()
+    return out.join("\n")
   }
   // mouse wheel: the overlay is on top, so it gets the scroll -> scroll our own output
   mxScrollBy(n) {
@@ -642,7 +690,7 @@ class MatrixRain extends Renderable {
       const t = textAt.get(r)
       if (!t) return false
       if (t.kind === "code" || t.kind === "add" || t.kind === "del" || t.kind === "ctx") return true
-      return x <= t.text.length + 1
+      return x <= (t._w ??= cellWidth(t.text)) + 1
     }
     const prints = this._mxPrintStates(covered)
     let dim = 0
@@ -661,7 +709,9 @@ class MatrixRain extends Renderable {
       }
     }
     // imprint: the rain "draws" it top down, it holds for a while, then dissolves back into the rain
+    this._mxRows = new Map()
     for (const [r, item] of textAt) {
+      if (!item.blank) this._mxRows.set(r, { x: item.kind === "code" || item.kind === "add" || item.kind === "del" || item.kind === "ctx" ? 2 : 1, text: item.text })
       if (item.kind === "code") {
         // code in the standard OpenCode colors
         buffer.fillRect(x0, y0 + r, w, 1, CODE.bg)
@@ -680,7 +730,7 @@ class MatrixRain extends Renderable {
         buffer.drawText(item.text, x0 + 2, y0 + r, fg, bg)
         continue
       }
-      // readable lines: thinking = muted green italic (≋), answer = bright green bold (»), tools (>)
+      // readable lines: your prompts (›), thinking = muted green italic (≋), answer = bright green bold (»), tools (>)
       const style = STYLE[item.kind] ?? STYLE.text
       if (!item.segs) { buffer.drawText(item.text, x0 + 1, y0 + r, style.fg, C.bg, style.attr); continue }
       let x = x0 + 1
@@ -727,6 +777,15 @@ class MatrixRain extends Renderable {
         buffer.setCell(x0 + cell.c, y0 + cell.r, ch, fg, C.bg, cell.edge ? BOLD : 0) // no background color (v1.0.0 style)
       }
     }
+    if (this._mxSel) { // selected text: inverted, like a normal selection
+      const s = this._mxSel
+      for (const [r, row] of this._mxRows) {
+        if (r < s.sy || r > s.ey) continue
+        const from = r === s.sy ? Math.max(0, s.sx - row.x) : 0
+        const to = Math.min(row.text.length, r === s.ey ? s.ex - row.x + 1 : row.text.length)
+        if (to > from && row.x + from < w) buffer.drawText(row.text.slice(from, to).slice(0, Math.max(0, w - row.x - from)), x0 + row.x + from, y0 + r, C.bg, C.l3)
+      }
+    }
     if (this._mxScroll > 0) { // indicator that we are not at the bottom
       const tag = ` ↓ ${this._mxScroll} lines below · PgDn `
       buffer.drawText(tag, x0 + Math.max(0, w - tag.length - 1), y0 + h - 1, C.bg, C.text, BOLD)
@@ -741,6 +800,19 @@ export default Plugin.define({
   setup(context) {
     const cleanups = []
     let enabled = readState().enabled === true
+    // Startup sync: if Matrix mode was left on but cli.json does not select the matrix-rain theme
+    // (for example cli.json was replaced, recreated or migrated), select it again so the panels match the rain.
+    if (enabled) {
+      try {
+        const cli = readCliJson()
+        if (cli?.theme?.name !== THEME) {
+          const st = readState()
+          applyTheme(true, st)
+          writeJSON(STATE_FILE, st)
+          log(`startup: Matrix mode is on, theme ${THEME} selected again in ${CLI_JSON}`)
+        }
+      } catch (err) { log(`startup theme sync failed: ${err?.message || err}`) }
+    }
     const views = new Set()
     const feeds = new Map() // rootSessionID -> [{kind, text}]
     const fver = new Map() // rootSessionID -> feed version (a change means lines must be recomputed)
@@ -756,6 +828,7 @@ export default Plugin.define({
       try {
         const msgs = context.data.session.message.list(sid) ?? []
         for (const m of msgs.slice(-MAX_SEED_MSGS)) {
+          if (m?.type === "user") { const t = userText(m); if (t) list.push({ kind: "user", text: "› " + t }); continue }
           if (m?.type !== "assistant" || !Array.isArray(m.content)) continue
           for (const p of m.content) {
             if (p.type === "reasoning" && p.text) list.push({ kind: "think", text: "≋ " + p.text })
@@ -867,12 +940,15 @@ export default Plugin.define({
       const b = show ? chatBounds() : null
       if (show && !b) show = false
       for (const v of views) {
+        const host = v._mxHost ?? v
         if (v.visible !== show) v.visible = show
+        if (host !== v && host.visible !== show) host.visible = show
         if (show) {
           const key = `${b.x},${b.y},${b.width},${b.height}`
           if (v._mxBounds !== key) {
             v._mxBounds = key
-            v.left = b.x; v.top = b.y; v.width = b.width; v.height = b.height
+            host.left = b.x; host.top = b.y; host.width = b.width; host.height = b.height
+            if (host !== v) { v.left = 0; v.top = 0; v.width = b.width; v.height = b.height }
           }
         }
       }
@@ -941,10 +1017,22 @@ export default Plugin.define({
     const onStateFile = () => { enabled = readState().enabled === true; refresh() }
     try { fs.watchFile(STATE_FILE, { interval: 700 }, onStateFile); cleanups.push(() => fs.unwatchFile(STATE_FILE, onStateFile)) } catch {}
 
+    // logs which colors OpenCode really uses, so a missing matrix-rain theme shows up in matrix-plugin.log
+    const themeHex = (c) => { try { return "#" + c.toInts().slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join("") } catch { return "?" } }
+    const checkTheme = (tag) => {
+      try {
+        const bg = themeHex(context.theme?.background?.base), raised = themeHex(context.theme?.background?.raised?.base)
+        const active = bg === "#020a03"
+        log(`theme check (${tag}): background=${bg} raised=${raised} mode=${context.themeMode}${enabled && !active ? ` - the ${THEME} theme is NOT active; check ${CLI_JSON}` : ""}`)
+      } catch (err) { log(`theme check failed: ${err?.message || err}`) }
+    }
+    const themeTimer = setTimeout(() => checkTheme("startup"), 3000)
+    cleanups.push(() => clearTimeout(themeTimer))
     const toggle = (force) => {
       try {
         enabled = toggleMatrix(force)
         refresh()
+        setTimeout(() => checkTheme(enabled ? "on" : "off"), 2000)
         context.ui.toast.show({
           title: enabled ? "MATRIX ON" : "MATRIX OFF",
           message: enabled ? "Wake up, Neo..." : "Standard OpenCode output.",
@@ -1015,6 +1103,14 @@ export default Plugin.define({
     on("session.text.delta", (d) => append(d.sessionID, "text", "» ", d.delta ?? ""))
     on("session.text.ended", (d) => live.delete(root(d.sessionID) + ":text"))
     on("session.tool.input.started", (d) => toolNames.set(d.id, d.name))
+    // your own prompt: shown in the rain view too (it starts a new answer block)
+    on("session.inbox.enqueued", (d) => {
+      if (d.item?.type !== "user") return
+      const t = userText(d.item)
+      if (!t) return
+      live.delete(root(d.sessionID) + ":text"); live.delete(root(d.sessionID) + ":think")
+      push(d.sessionID, "user", "› " + t)
+    })
     on("session.tool.called", (d) => {
       const name = toolNames.get(d.id) ?? "tool"
       push(d.sessionID, "tool", `> ${name} ${summarize(d.input)}`)
@@ -1032,8 +1128,8 @@ export default Plugin.define({
         append: "app",
         render: () => {
           const { width, height } = sizeOf()
-          const view = new MatrixRain(context.renderer, {
-            id: "rfs-matrix-rain-" + ++mounted,
+          const host = new MatrixHost(context.renderer, {
+            id: "rfs-matrix-host-" + ++mounted,
             position: "absolute",
             top: 0,
             left: 0,
@@ -1041,12 +1137,23 @@ export default Plugin.define({
             height,
             zIndex: 5000,
             visible: false,
+          })
+          const view = new MatrixRain(context.renderer, {
+            id: "rfs-matrix-rain-" + mounted,
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width,
+            height,
           }, linesFor)
+          host.add(view)
+          view._mxHost = host
+          view.visible = false
           views.add(view)
-          onCleanup(() => { views.delete(view); try { view.destroy?.() } catch {} })
+          onCleanup(() => { views.delete(view); try { host.destroyRecursively?.() ?? host.destroy?.() } catch {} })
           log(`overlay mounted ${width}x${height}`)
           refresh()
-          return view
+          return host
         },
       }))
     } catch (err) { log("slot app failed: " + (err?.stack || err)) }
@@ -1103,7 +1210,7 @@ export default Plugin.define({
       }, 2500)
     }
 
-    log(`setup ok v1.0.4 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
+    log(`setup ok v1.0.5 (enabled=${enabled}, opencode ${context.app?.version}, ${context.renderer?.width}x${context.renderer?.height})`)
     return () => { for (const c of cleanups) { try { c() } catch {} } log("cleanup") }
   },
 })

@@ -19,15 +19,11 @@ Copy-Item -Force (Join-Path $root "plugin\tui.js") (Join-Path $pluginDir "tui.js
 Copy-Item -Force (Join-Path $root "plugin\index.js") (Join-Path $pluginDir "index.js")
 Copy-Item -Force (Join-Path $root "themes\matrix-rain.json") (Join-Path $themeDir "matrix-rain.json")
 
-# cli.json: create a minimal one only when it is missing (never touch existing settings).
-# The plugin switches the theme in it when Matrix mode is turned on and restores the previous theme when it is turned off.
-$cliJson = Join-Path $config "cli.json"
-if (-not (Test-Path -LiteralPath $cliJson)) {
-  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($cliJson, "{`n  `"`$schema`": `"https://opencode.ai/v2/cli.json`"`n}`n", $utf8NoBom)
-  Write-Host "Created $cliJson"
-} else {
-  Write-Host "Kept existing $cliJson"
+# cli.json is not created here: OpenCode moves older settings (tui.json, kv.json) into cli.json
+# only while cli.json does not exist yet. The plugin creates or edits cli.json when Matrix mode is turned on.
+$defaultConfig = Join-Path $env:USERPROFILE ".config\opencode"
+if ($env:XDG_CONFIG_HOME -and ($defaultConfig -ne $config) -and (Test-Path -LiteralPath (Join-Path $defaultConfig "plugins\matrix"))) {
+  Write-Host "Note: an older copy of the plugin is also in $defaultConfig\plugins\matrix (XDG_CONFIG_HOME points to $configHome)."
 }
 
 Write-Host "Installed plugin to $pluginDir"
